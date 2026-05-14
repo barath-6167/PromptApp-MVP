@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PromptPilot</string>
+    <string name="title_activity_main">PromptPilot</string>
+    <string name="package_name">com.promptpilot.mobile</string>
+    <string name="custom_url_scheme">com.promptpilot.mobile</string>
+</resources>

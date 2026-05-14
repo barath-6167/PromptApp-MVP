@@ -1,0 +1,22 @@
+{
+  "name": "promptpilot-mobile-mvp",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "native:sync": "npx cap sync",
+    "ios:add": "npx cap add ios",
+    "ios:open": "npx cap open ios",
+    "android:add": "npx cap add android",
+    "android:open": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.3.3",
+    "@capacitor/cli": "^8.3.3",
+    "@capacitor/core": "^8.3.3",
+    "@capacitor/ios": "^8.3.3",
+    "dotenv": "^17.4.2",
+    "express": "^4.18.2",
+    "openai": "^6.37.0"
+  }
+}
