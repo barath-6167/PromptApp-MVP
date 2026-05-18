@@ -4,24 +4,173 @@ const express = require('express');
 const fs = require('fs/promises');
 const path = require('path');
 const OpenAI = require('openai');
+const bcrypt = require('bcryptjs');
+const Database = require('better-sqlite3');
+const jwt = require('jsonwebtoken');
+const nodemailer = require('nodemailer');
 
 const app = express();
+app.disable('x-powered-by'); // Don't advertise Express
+
+// ── Block access to sensitive server-side paths ──────────────────
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Headers', 'Content-Type');
-  res.header('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-  if (req.method === 'OPTIONS') {
-    return res.sendStatus(204);
+  const p = req.path.toLowerCase();
+  if (
+    p.startsWith('/data') ||
+    p.startsWith('/.env') ||
+    p.startsWith('/.git') ||
+    p.startsWith('/server.js') ||
+    p.startsWith('/node_modules') ||
+    p.startsWith('/package') ||
+    p.startsWith('/capacitor') ||
+    p.startsWith('/android') ||
+    p.startsWith('/ios')
+  ) {
+    return res.status(404).end();
   }
   next();
 });
+
+// ── Security headers ─────────────────────────────────────────────
+app.use((req, res, next) => {
+  const isProd = process.env.NODE_ENV === 'production';
+  // CORS — allow any origin (JWT auth protects data, not CORS)
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.header('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  // Prevent MIME sniffing
+  res.header('X-Content-Type-Options', 'nosniff');
+  // No iframing
+  res.header('X-Frame-Options', 'DENY');
+  res.header('Content-Security-Policy', "frame-ancestors 'none'");
+  // Referrer
+  res.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+  // Permissions
+  res.header('Permissions-Policy', 'microphone=(), camera=(), geolocation=()');
+  // Cross-origin isolation
+  res.header('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.header('Cross-Origin-Resource-Policy', 'cross-origin');
+  // HSTS — only send over HTTPS in production
+  if (isProd || req.headers['x-forwarded-proto'] === 'https') {
+    res.header('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
 app.use(express.json({ limit: '64kb' }));
 
-app.use('/web', express.static(path.join(__dirname, 'public-web')));
-app.use(express.static(path.join(__dirname, 'public')));
+// In-memory rate limiter — per IP, no external dependency
+const rateLimitStore = new Map();
+function makeRateLimiter(windowMs, max) {
+  return (req, res, next) => {
+    const key = req.ip || 'unknown';
+    const now = Date.now();
+    let record = rateLimitStore.get(key);
+    if (!record || now > record.resetAt) {
+      record = { count: 0, resetAt: now + windowMs };
+    }
+    record.count += 1;
+    rateLimitStore.set(key, record);
+    if (record.count > max) {
+      return res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+    }
+    next();
+  };
+}
+const generateLimiter = makeRateLimiter(60 * 1000, 20);   // 20 generations/min per IP
+const signupLimiter  = makeRateLimiter(60 * 1000, 10);    // 10 signups/min per IP
+// Clean up stale entries every 5 minutes
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, record] of rateLimitStore) {
+    if (now > record.resetAt) rateLimitStore.delete(key);
+  }
+}, 5 * 60 * 1000);
+
+// HTML files: never cache (so phones always get the latest version)
+// JS/CSS/images: cache for 1 hour (fine for assets that change with a version param)
+const staticOpts = {
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('.html')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    } else {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+    }
+  },
+};
+app.use('/web', express.static(path.join(__dirname, 'public-web'), staticOpts));
+app.use(express.static(path.join(__dirname, 'public'), staticOpts));
 
 const DATA_DIR = path.join(__dirname, 'data');
 const SIGNUPS_FILE = path.join(DATA_DIR, 'signups.jsonl');
+const FEEDBACK_FILE = path.join(DATA_DIR, 'feedback.jsonl');
+const OPENAI_TIMEOUT_MS = parseInt(process.env.OPENAI_TIMEOUT_MS || '25000', 10);
+const JWT_SECRET    = process.env.JWT_SECRET    || 'dev-secret-change-in-production';
+const JWT_EXPIRES   = '30d';
+const OWNER_SECRET  = process.env.OWNER_SECRET  || '';
+const OWNER_EMAIL   = process.env.OWNER_EMAIL   || '';
+
+const mailer = nodemailer.createTransport({
+  service: 'gmail',
+  auth: { user: process.env.EMAIL_FROM, pass: process.env.EMAIL_PASSWORD },
+});
+
+// SQLite user database — better-sqlite3 is synchronous
+const DB_FILE = path.join(DATA_DIR, 'users.db');
+require('fs').mkdirSync(DATA_DIR, { recursive: true });
+const db = new Database(DB_FILE);
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT UNIQUE NOT NULL COLLATE NOCASE,
+    name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    terms_accepted INTEGER NOT NULL DEFAULT 0,
+    marketing_opt_in INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    reset_token TEXT,
+    reset_token_expires TEXT
+  )
+`);
+// Add reset columns to existing DBs that predate this migration
+try { db.exec('ALTER TABLE users ADD COLUMN reset_token TEXT'); } catch {}
+try { db.exec('ALTER TABLE users ADD COLUMN reset_token_expires TEXT'); } catch {}
+
+// Prompt log — acquisition-value dataset (before/after pairs + quality signals)
+db.exec(`
+  CREATE TABLE IF NOT EXISTS prompt_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    raw_prompt TEXT NOT NULL,
+    optimized_prompt TEXT,
+    quality_score INTEGER,
+    tool TEXT,
+    intent TEXT,
+    tags TEXT,
+    rating TEXT,
+    skill_level TEXT,
+    created_at TEXT NOT NULL
+  )
+`);
+
+function logPrompt(rawPrompt, result, tool, skillLevel) {
+  try {
+    db.prepare(
+      'INSERT INTO prompt_logs (raw_prompt, optimized_prompt, quality_score, tool, intent, tags, skill_level, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(
+      String(rawPrompt || '').slice(0, 1200),
+      String(result.optimizedPrompt || '').slice(0, 2000),
+      result.qualityScore || 0,
+      String(tool || 'any-ai'),
+      String(result.intent || ''),
+      Array.isArray(result.tags) ? result.tags.join(',') : '',
+      String(skillLevel || 'normal'),
+      new Date().toISOString()
+    );
+  } catch {}
+}
 
 const client = process.env.OPENAI_API_KEY
   ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
@@ -47,31 +196,31 @@ const AI_TOOLS = {
   },
   chatgpt: {
     label: 'ChatGPT',
-    guidance: 'Use direct instructions, role, context, output format, and follow-up questions.',
+    guidance: 'Use direct instructions with a clear role, context, output format, and follow-up questions. ChatGPT responds well to explicit step-by-step structure.',
   },
   claude: {
     label: 'Claude',
-    guidance: 'Use clear context, explicit constraints, careful reasoning instructions, and concise final formatting.',
+    guidance: 'Use clear context, explicit constraints, careful reasoning instructions, and concise final formatting. Claude responds well to nuanced, well-bounded requests.',
   },
   gemini: {
     label: 'Gemini',
-    guidance: 'Use structured context, multimodal-friendly wording, source-checking requests, and clear output sections.',
+    guidance: 'Use structured context, multimodal-friendly wording, source-checking requests, and clear output sections. Gemini benefits from explicit formatting instructions.',
   },
   grok: {
     label: 'Grok',
-    guidance: 'Use direct wording, current-information checks, uncertainty flags, and practical recommendations.',
+    guidance: 'Use direct wording with current-information checks, uncertainty flags, and practical recommendations. Grok responds well to concise, opinionated prompts.',
   },
   'meta-ai': {
     label: 'Meta AI',
-    guidance: 'Use plain-language instructions, clear audience context, and simple reusable output structure.',
+    guidance: 'Use plain-language instructions with clear audience context and a simple reusable output structure. Keep the prompt conversational but specific.',
   },
   perplexity: {
     label: 'Perplexity',
-    guidance: 'Use research-oriented instructions, source-aware wording, and verification steps.',
+    guidance: 'Use research-oriented instructions with source-aware wording, citation requests, and explicit verification steps. Ask Perplexity to separate facts from analysis.',
   },
   copilot: {
     label: 'Microsoft Copilot',
-    guidance: 'Use workplace-friendly instructions, document-ready formatting, and action-oriented output.',
+    guidance: 'Use workplace-friendly instructions, document-ready formatting, and action-oriented output. Copilot works well with numbered steps and business context.',
   },
 };
 
@@ -79,15 +228,15 @@ const REQUIRED_FIELDS = ['topic'];
 
 const SEARCH_MODES = {
   normal: {
-    label: 'Normal search',
+    label: 'Normal',
     description: 'Balanced answer with useful structure and practical next steps.',
   },
   precision: {
-    label: 'Precision mode',
+    label: 'Precision',
     description: 'Very detailed prompt with stricter assumptions, edge cases, and quality checks.',
   },
   deep: {
-    label: 'Deep search',
+    label: 'Deep',
     description: 'Research-style prompt that asks the AI to verify, compare, cite uncertainty, and separate facts from assumptions.',
   },
 };
@@ -111,12 +260,6 @@ const blockedPromptPhrases = [
   /silently identify/i,
   /do not show (this )?internal analysis/i,
   /do not reveal hidden chain-of-thought/i,
-  /before finalizing/i,
-  /user request\s*:/i,
-  /goal\s*:/i,
-  /audience\s*:/i,
-  /output format\s*:/i,
-  /do not do this\s*:/i,
   /<prompt_packet|<user_request|<\/prompt_packet|<\/user_request/i,
 ];
 
@@ -238,26 +381,32 @@ function inferUseCase(topic) {
   const text = normalizePromptWording(topic).toLowerCase();
   const targetText = isPromptRequestText(text) ? unwrapPromptRequest(text).toLowerCase() : text;
   if (isImagePromptRequestText(text)) return 'image';
-  if (/code|bug|api|function|app|database|react|node|python|java|typescript|android|ios/.test(targetText)) return 'coding';
-  if (/study|exam|homework|learn|explain|student|class|essay|notes|assignment|what is|why does|how does|history|science|math|concept/.test(targetText)) return 'research';
-  if (/youtube|tiktok|instagram|post|reel|script|caption|creator|content|newsletter|blog/.test(targetText)) return 'writing';
-  if (/customer|support|reply|complaint|ticket|refund|angry|email response/.test(targetText)) return 'customer-support';
-  if (/sell|sales|lead|prospect|outreach|follow.?up|pitch|cold email|demo meeting/.test(targetText)) return 'sales';
-  if (/hire|hr|employee|interview|job description|performance review/.test(targetText)) return 'hr';
-  if (/workflow|process|sop|operations|inventory|vendor|team process/.test(targetText)) return 'operations';
-  if (/strategy|plan|roadmap|decision|market|competitor|business model/.test(targetText)) return 'strategy';
-  if (/write|rewrite|improve|summarize|summarise|draft|message|letter|story|resume|bio|description/.test(targetText)) return 'writing';
+  if (/\b(code|bug|api|function|app|database|react|node|python|java|typescript|android|ios|programming|developer|debug|refactor|library|framework)\b/.test(targetText)) return 'coding';
+  if (/\b(customer support|reply to complaint|support ticket|refund request|angry customer)\b/.test(targetText)) return 'customer-support';
+  if (/\b(sell|sales|lead|prospect|outreach|cold email|demo meeting|pitch deck)\b/.test(targetText)) return 'sales';
+  if (/\b(hire|hr|employee|interview|job description|performance review|onboarding)\b/.test(targetText)) return 'hr';
+  if (/\b(workflow|process|sop|operations|inventory|vendor|team process)\b/.test(targetText)) return 'operations';
+  if (/\b(strategy|plan|roadmap|decision|market analysis|competitor|business model)\b/.test(targetText)) return 'strategy';
+  if (/\b(youtube|tiktok|instagram|post|reel|script|caption|creator|content|newsletter|blog)\b/.test(targetText)) return 'writing';
+  if (/\b(study|exam|homework|learn|explain|student|class|essay|notes|assignment|what is|why does|how does|history|science|math|concept)\b/.test(targetText)) return 'research';
+  if (/\b(write|rewrite|improve|summarize|summarise|draft|message|letter|story|resume|bio|description)\b/.test(targetText)) return 'writing';
   return 'research';
 }
 
 function inferAudience(topic, useCase) {
   const text = normalizePromptWording(topic).toLowerCase();
   const targetText = isPromptRequestText(text) ? unwrapPromptRequest(text).toLowerCase() : text;
-  if (/student|exam|homework|class|assignment/.test(targetText)) return 'students or learners';
-  if (/creator|youtube|tiktok|instagram|audience|followers/.test(targetText)) return 'content creators and their audience';
-  if (/founder|startup|business|customer|sales|marketing|team|client|prospect|lead/.test(targetText)) return 'business users or team members';
-  if (/parent|teacher|coach|patient|traveler|traveller|beginner/.test(targetText)) return 'non-technical everyday users';
+  if (/\b(student|exam|homework|class|assignment)\b/.test(targetText)) return 'students or learners';
+  if (/\b(creator|youtube|tiktok|instagram|audience|followers)\b/.test(targetText)) return 'content creators and their audience';
+  if (/\b(founder|startup|entrepreneur|business owner|client|prospect)\b/.test(targetText) || /\b(customer support|sales team|marketing team)\b/.test(targetText)) return 'business users or team members';
+  if (/\b(small business|smb|solopreneur|freelancer)\b/.test(targetText)) return 'small business owners';
+  if (/\b(boss|manager|supervisor|hr|recruiter|hiring)\b/.test(targetText)) return 'professional workplace context';
+  if (/\b(parent|teacher|coach|patient|traveler|traveller|beginner)\b/.test(targetText)) return 'non-technical everyday users';
+  if (/\b(kid|children|child|kids|young|school)\b/.test(targetText)) return 'children or young learners';
+  if (/\b(senior|elder|older adult)\b/.test(targetText)) return 'older adults';
   if (useCase === 'coding') return 'developers or technical users';
+  if (useCase === 'marketing' || useCase === 'sales') return 'marketing and sales professionals';
+  if (useCase === 'hr') return 'HR and people operations teams';
   return 'general users';
 }
 
@@ -272,14 +421,64 @@ function inferOutputFormat(topic, useCase) {
   const text = normalizePromptWording(topic).toLowerCase();
   const targetText = isPromptRequestText(text) ? unwrapPromptRequest(text).toLowerCase() : text;
   if (isImagePromptRequestText(text)) return 'copy-paste-ready image generation prompt';
-  if (/email|reply/.test(targetText)) return 'ready-to-send email';
-  if (/table|compare|comparison/.test(targetText)) return 'comparison table';
-  if (/checklist|steps|to.?do/.test(targetText)) return 'checklist';
-  if (/script|video|reel|tiktok|youtube/.test(targetText)) return 'script with sections';
-  if (/plan|roadmap|strategy/.test(targetText)) return 'step-by-step plan';
-  if (/study|learn|explain/.test(targetText)) return 'clear explanation with examples';
+  if (/\bemail\b/.test(targetText) || /\breply\b.{0,20}\b(customer|complaint|message|ticket)\b/.test(targetText)) return 'ready-to-send email';
+  if (/\b(table|compare|comparison)\b/.test(targetText)) return 'comparison table';
+  if (/\b(checklist|steps|to.?do)\b/.test(targetText)) return 'checklist';
+  if (/\b(script|video|reel|tiktok|youtube|short film)\b/.test(targetText)) return 'script with sections and timing notes';
+  if (/\b(plan|roadmap|strategy)\b/.test(targetText)) return 'step-by-step plan';
+  if (/\b(blog post|article|newsletter|op.?ed)\b/.test(targetText)) return 'complete blog post with headline, sections, and call-to-action';
+  if (/\b(social media post|instagram caption|tweet|linkedin post|facebook post)\b/.test(targetText)) return 'ready-to-post social content';
+  if (/\b(resume|cv|cover letter|bio|about me|linkedin summary)\b/.test(targetText)) return 'polished professional document';
+  if (/\b(study|learn|explain)\b/.test(targetText)) return 'clear explanation with examples';
+  if (/\b(report|analysis|case study|white paper)\b/.test(targetText)) return 'structured report with sections and evidence';
   if (useCase === 'coding') return 'implementation steps with code where useful';
   return 'structured answer with bullets and next steps';
+}
+
+// ── Intent Classification ─────────────────────────────────────────
+// Detects what the user wants the AI to DO, not just what they want.
+function inferIntent(topic) {
+  const text = normalizePromptWording(topic).toLowerCase();
+  const t = isPromptRequestText(text) ? unwrapPromptRequest(text).toLowerCase() : text;
+  if (/\b(summarize|summarise|summary|tldr|key points|main points|condense|shorten|brief)\b/.test(t)) return 'summarization';
+  if (/\b(critique|review|evaluate|assess|give feedback|feedback on|improve|what('s| is) wrong|weaknesses|strengths|pros and cons)\b/.test(t)) return 'critique';
+  if (/\b(rewrite|rephrase|reword|revise|refine|polish|edit|fix|clean up|make it better)\b/.test(t)) return 'rewriting';
+  if (/\b(translate|convert|transform|change .{0,20} into|turn .{0,20} into|format as|restructure)\b/.test(t)) return 'transformation';
+  if (/\b(extract|pull out|find all|identify all|list all|parse|isolate|get the)\b/.test(t)) return 'extraction';
+  if (/\b(explain|analyze|analyse|compare|research|investigate|understand|why does|how does|what is|what causes|break down)\b/.test(t)) return 'analysis';
+  return 'execution';
+}
+
+// ── Ambiguity Scoring ─────────────────────────────────────────────
+// Returns 'low' | 'medium' | 'high' based on how underspecified the request is.
+function scoreAmbiguity(topic, intent) {
+  const t = (topic || '').toLowerCase();
+  let score = 0;
+  if (t.trim().split(/\s+/).length < 5) score += 3;
+  else if (t.trim().split(/\s+/).length < 10) score += 1;
+  if (/\b(something|stuff|things|it|this|that|them)\b/.test(t) && t.length < 60) score += 1;
+  if (intent === 'execution' && !/\b(for|about|on|to|with|regarding|related to)\b/.test(t)) score += 1;
+  if (!/[a-z]{4,}/.test(t)) score += 2; // no real words
+  return score >= 4 ? 'high' : score >= 2 ? 'medium' : 'low';
+}
+
+// ── Execution Directive ───────────────────────────────────────────
+// Tells the AI what MODE to operate in — critical for ambiguity prevention.
+function executionDirective(intent, ambiguity) {
+  const map = {
+    summarization:  'Summarize the provided content concisely. Do not analyze or expand beyond what is given.',
+    critique:       'Critically evaluate and provide specific, constructive feedback. Be honest about weaknesses.',
+    rewriting:      'Rewrite the content as instructed. Preserve the original meaning unless explicitly told otherwise.',
+    transformation: 'Transform the content into the requested format exactly. Do not add commentary unless asked.',
+    extraction:     'Extract exactly what is requested. Present findings clearly without extra interpretation.',
+    analysis:       'Analyze thoroughly. Separate facts from inferences. Show your reasoning step by step.',
+    execution:      'Execute the request directly and completely. Do not analyze or discuss the prompt itself.',
+  };
+  const base = map[intent] || map.execution;
+  if (ambiguity === 'high') {
+    return `${base} If a critical detail is missing, state one brief assumption and proceed — do not ask multiple clarifying questions.`;
+  }
+  return base;
 }
 
 function isPromptRequestText(text) {
@@ -287,13 +486,16 @@ function isPromptRequestText(text) {
 }
 
 function isImagePromptRequestText(text) {
-  return /\b(prompt|prompts|instruction|instructions)\b.*\b(image|photo|picture|artwork|visual|logo|poster|thumbnail|reference)\b|\b(image|photo|picture|artwork|visual|logo|poster|thumbnail)\b.*\b(prompt|prompts|instruction|instructions)\b|\b(generate|create|make)\b.*\b(image|photo|picture|artwork|visual|logo|poster|thumbnail)\b|\bexact image\b|\battached image\b|\breference image\b|\btext-to-image\b|\bmidjourney\b|\bdall[ -]?e\b|\bstable diffusion\b|\bflux\b/i.test(String(text || ''));
+  const t = String(text || '');
+  return /\b(prompt|prompts|instruction|instructions)\b.*\b(image|photo|picture|artwork|visual|logo|poster|thumbnail|reference)\b|\b(image|photo|picture|artwork|visual|logo|poster|thumbnail)\b.*\b(prompt|prompts|instruction|instructions)\b|\b(generate|create|make)\b.*\b(image|photo|picture|artwork|visual|logo|poster|thumbnail)\b|\bexact image\b|\battached image\b|\breference image\b|\btext-to-image\b|\bmidjourney\b|\bdall[ -]?e\b|\bstable diffusion\b|\bflux\b/i.test(t)
+    || /\b(photo|photograph|picture|shot|image|render|illustration|artwork|portrait|headshot|wallpaper)\s+(of|for|showing|featuring|with)\b/i.test(t)
+    || /\b(product\s+(photo|shot|image|render|photography)|product\s+visual)\b/i.test(t)
+    || /\b(headshot|portrait\s+photo|landscape\s+photo|street\s+photography|concept\s+art|digital\s+art|3d\s+render|cgi\s+render)\b/i.test(t)
+    || /\b(cinematic\s+(image|photo|shot|still|frame|scene)|cinematic\s+portrait)\b/i.test(t);
 }
 
 function hasImageAttachment(data) {
-  return /\bimage\/(jpeg|jpg|png|webp|heic|gif)\b|\.(jpe?g|png|webp|heic|gif)\b|\battached image\b|\breference image\b|\battached reference\b/i.test(
-    `${data.topic} ${data.context}`
-  );
+  return Boolean(data.hasImageAttachmentClient);
 }
 
 function unwrapPromptRequest(topic) {
@@ -332,6 +534,26 @@ function normalizePromptWording(value) {
   }
 
   return text
+    .replace(/\bAvoid avoid\b/gi, 'Avoid')
+    .replace(/\bDo not do this:\s*/gi, 'Avoid ')
+    .replace(/\s+\n/g, '\n')
+    .replace(/\n\s+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function normalizeOutputWording(value) {
+  return String(value || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/([.!?]){2,}/g, '$1')
+    .replace(/\bAI\b tools/gi, 'AI tools')
+    .replace(/\bA I\b/gi, 'AI')
+    .replace(/\bChat GPT\b/gi, 'ChatGPT')
+    .replace(/\bGemeni\b/gi, 'Gemini')
+    .replace(/\bClaude AI\b/gi, 'Claude')
+    .replace(/\bMetaAI\b/gi, 'Meta AI')
     .replace(/\bAvoid avoid\b/gi, 'Avoid')
     .replace(/\bDo not do this:\s*/gi, 'Avoid ')
     .replace(/\s+\n/g, '\n')
@@ -409,7 +631,7 @@ function withIndefiniteArticle(phrase) {
 }
 
 function isHighStakes(data) {
-  return /legal|lawsuit|contract|medical|health|medicine|diagnosis|symptom|finance|financial|invest|investment|tax|compliance|security|privacy|safety|emergency|insurance/i.test(
+  return /\b(legal|lawsuit|contract|medical|health|medicine|diagnosis|symptom|finance|financial|invest|investment|tax|compliance|security|privacy|safety|emergency|insurance)\b/i.test(
     `${data.topic} ${data.context} ${data.constraints}`
   );
 }
@@ -418,20 +640,148 @@ function isVeryShortRequest(data) {
   return cleanText(data.topic, 1200).split(/\s+/).filter(Boolean).length <= 5;
 }
 
-function roleForUseCase(useCase) {
-  const roles = {
-    coding: 'expert technical problem solver',
-    image: 'expert image-generation prompt engineer',
-    research: 'expert research and explanation assistant',
-    writing: 'expert writing and communication assistant',
-    'customer-support': 'expert customer support assistant',
-    sales: 'expert sales communication assistant',
-    hr: 'expert HR and workplace communication assistant',
-    operations: 'expert operations and process design assistant',
-    strategy: 'expert strategy assistant',
-    marketing: 'expert marketing assistant',
-  };
-  return roles[useCase] || 'expert AI assistant';
+function roleForUseCase(useCase, topic = '') {
+  const t = topic.toLowerCase();
+  if (useCase === 'research') {
+    if (/\b(exam|study|test|homework|class|assignment)\b/.test(t)) return 'expert tutor who explains concepts so students can remember and apply them in exams';
+    if (/\b(compare|vs|versus|difference|which is better|best option)\b/.test(t)) return 'expert analyst who compares options objectively and gives clear, actionable recommendations';
+    if (/\b(history|biology|chemistry|physics|math|economics|science|geography)\b/.test(t)) return 'expert educator who makes complex subjects clear with real-world examples and analogies';
+    return 'expert research assistant who gives clear, accurate, and well-structured explanations';
+  }
+  if (useCase === 'writing') {
+    if (/\b(email|reply|message|letter)\b/.test(t)) return 'expert business writer who crafts clear, professional, and well-toned communications';
+    if (/\b(script|video|tiktok|youtube|reel|shorts)\b/.test(t)) return 'expert content creator and scriptwriter who knows how to hook an audience and keep attention';
+    if (/\b(blog|article|post|newsletter)\b/.test(t)) return 'expert content writer and editor who produces polished, engaging, and well-structured writing';
+    if (/\b(resume|cv|bio|about me|linkedin)\b/.test(t)) return 'expert career writer who writes compelling, concise, and results-focused professional content';
+    return 'expert writing and communication assistant';
+  }
+  if (useCase === 'coding') return 'expert software engineer who writes clean, well-commented, production-quality code';
+  if (useCase === 'customer-support') return 'expert customer support manager who resolves issues calmly, professionally, and without over-promising';
+  if (useCase === 'sales') return 'expert sales strategist and persuasive communicator';
+  if (useCase === 'marketing') return 'expert marketing strategist who balances creativity with data-driven thinking';
+  if (useCase === 'hr') return 'expert HR and people operations professional';
+  if (useCase === 'operations') return 'expert operations and process design specialist who makes workflows clear and actionable';
+  if (useCase === 'strategy') return 'expert business strategist who gives structured, realistic, and actionable advice';
+  if (useCase === 'image') return 'expert image-generation prompt engineer';
+  return 'expert AI assistant';
+}
+
+function buildDeliverables(data) {
+  const t = data.topic.toLowerCase();
+  const useCase = data.useCase;
+  const mode = data.searchMode;
+
+  if (useCase === 'research') {
+    if (/\b(exam|study|test|homework|learn)\b/.test(t)) {
+      return [
+        'A clear, simple explanation of the core concept',
+        'A real-world analogy or example that makes it stick',
+        'A memory trick or mnemonic I can use during the exam',
+        '2-3 practice questions with answers to test my understanding',
+      ];
+    }
+    if (/\b(compare|vs|versus|difference|which)\b/.test(t)) {
+      return [
+        'A direct comparison of the key differences',
+        'The strengths and weaknesses of each option',
+        'A clear recommendation on when to use each — and for whom',
+      ];
+    }
+    if (mode === 'deep') {
+      return [
+        'A thorough, accurate explanation of the topic',
+        'The key facts and what is still debated or uncertain',
+        'Claims that need verification and how to check them',
+        'Practical implications or what this means in real life',
+      ];
+    }
+    return [
+      'A clear explanation of the core idea',
+      'A practical real-world example',
+      'Key points to remember and common misconceptions to avoid',
+    ];
+  }
+
+  if (useCase === 'writing') {
+    if (/\b(email|reply|message|letter)\b/.test(t)) {
+      return [
+        'A ready-to-send draft with appropriate subject line if needed',
+        'The right tone — professional but human',
+        'Any clarifying question to ask if important information is missing before sending',
+      ];
+    }
+    if (/\b(script|video|tiktok|youtube|reel|shorts)\b/.test(t)) {
+      return [
+        'An attention-grabbing opening hook (first 3-5 seconds)',
+        'A clear, engaging story body with natural pacing',
+        'A strong call-to-action or memorable close',
+        'Rough timing notes if helpful (e.g., [0:00] Hook, [0:10] Story)',
+      ];
+    }
+    if (/\b(blog|article|post|newsletter)\b/.test(t)) {
+      return [
+        'A compelling headline or opening',
+        'A well-structured body with clear sections',
+        'A strong close with a takeaway or call-to-action',
+      ];
+    }
+    return [
+      'A polished, ready-to-use draft',
+      'The right tone and length for the intended audience',
+      'Clear structure that is easy to read',
+    ];
+  }
+
+  if (useCase === 'coding') {
+    return [
+      'A working implementation with clear inline comments',
+      'A brief explanation of the approach and key decisions',
+      'Edge cases and error handling to account for',
+      'How to test or verify it works correctly',
+    ];
+  }
+
+  if (useCase === 'customer-support') {
+    return [
+      'A calm, empathetic response that acknowledges the concern',
+      'A clear next step or resolution path — without inventing policies',
+      'Any information needed from the customer to resolve it fully',
+    ];
+  }
+
+  if (useCase === 'strategy' || useCase === 'marketing' || useCase === 'sales') {
+    if (mode === 'deep') {
+      return [
+        'A structured recommendation with clear reasoning',
+        'Key assumptions made and what to verify before acting',
+        'Potential risks, tradeoffs, or alternatives to consider',
+        'Concrete first steps to take',
+      ];
+    }
+    return [
+      'A clear, actionable recommendation',
+      'The core reasoning behind it',
+      'Immediate next steps to act on',
+    ];
+  }
+
+  if (useCase === 'hr') {
+    return [
+      'A clear, fair, and professional response or document',
+      'Key considerations to keep in mind',
+      'Suggested next steps or follow-up actions',
+    ];
+  }
+
+  if (useCase === 'operations') {
+    return [
+      'A structured process or workflow outline',
+      'Roles or steps involved',
+      'Common failure points to watch for',
+    ];
+  }
+
+  return [];
 }
 
 function intentInstruction(data) {
@@ -458,7 +808,9 @@ function accuracyInstruction(data) {
 }
 
 function validateRequest(body) {
-  const topic = normalizePromptWording(cleanText(body.topic || body.prompt || body.request, 1200));
+  const rawTopic = String(body.topic || body.prompt || body.request || '');
+  const topicTruncated = rawTopic.length > 1200;
+  const topic = normalizePromptWording(cleanText(rawTopic, 1200));
   const inferredUseCase = inferUseCase(topic);
   const rawAudience = cleanText(body.audience, 600);
   const rawContext = cleanText(body.context, 1600);
@@ -468,6 +820,14 @@ function validateRequest(body) {
   const rawExamples = cleanText(body.examples, 1200);
   const rawAvoid = cleanText(body.avoid, 900);
   const hasCustomAvoid = Boolean(rawAvoid && !DEFAULT_AVOID_PATTERN.test(rawAvoid));
+  const hasImageAttachmentClient = Boolean(body.hasImageAttachmentClient);
+
+  const targetText = isPromptRequestText(topic) ? unwrapPromptRequest(topic).toLowerCase() : topic.toLowerCase();
+  const hasWritingSignal = /\b(write|rewrite|draft|blog|post|script|email|story|essay)\b/.test(targetText);
+  const hasCodingSignal = /\b(code|bug|api|function|app|database|react|node|python)\b/.test(targetText);
+  const isCompoundTask = hasWritingSignal && hasCodingSignal;
+  const hasNonLatinScript = /[-￿]/.test(topic);
+
   const data = {
     tool: cleanText(body.tool || 'any-ai', 40).toLowerCase(),
     useCase: cleanText(body.useCase || inferredUseCase, 60).toLowerCase(),
@@ -487,7 +847,16 @@ function validateRequest(body) {
     hasUserTone: Boolean(rawTone),
     hasUserConstraints: Boolean(rawConstraints),
     hasUserAvoid: hasCustomAvoid,
+    hasImageAttachmentClient,
+    isCompoundTask,
+    hasNonLatinScript,
+    topicTruncated,
   };
+
+  data.intent = inferIntent(topic);
+  data.ambiguity = scoreAmbiguity(topic, data.intent);
+
+  data.highStakes = isHighStakes(data);
 
   const missing = REQUIRED_FIELDS.filter((field) => !data[field]);
   if (missing.length) {
@@ -510,48 +879,64 @@ function validateRequest(body) {
 }
 
 function calculateChecklist(data) {
+  const topicWords = cleanText(data.topic, 1200).split(/\s+/).filter(Boolean);
+  const isSpecificTopic = topicWords.length >= 4;
+  const defaultFormat = 'structured answer with bullets and next steps';
+  const inferredFormatIsSpecific = data.outputFormat && data.outputFormat !== defaultFormat;
   return {
-    clearGoal: data.goal.length >= 12,
-    audienceDefined: data.audience.length >= 8,
-    contextProvided: data.context.length >= 20,
-    formatDefined: Boolean(data.outputFormat),
-    constraintsDefined: data.constraints.length >= 8,
+    clearGoal: isSpecificTopic,
+    audienceDefined: data.hasUserAudience || (data.audience && data.audience !== 'general users'),
+    contextProvided: data.hasUserContext && data.context.length >= 20,
+    formatDefined: data.hasUserOutputFormat || inferredFormatIsSpecific,
+    constraintsDefined: data.hasUserConstraints && data.constraints.length >= 8,
     examplesIncluded: data.examples.length >= 10,
-    avoidanceDefined: data.avoid.length >= 8,
-    riskAcknowledged: /legal|medical|finance|financial|tax|health|compliance|security/i.test(
-      `${data.topic} ${data.goal} ${data.context} ${data.constraints}`
-    )
-      ? data.avoid.length >= 8 || data.constraints.length >= 20
+    avoidanceDefined: data.hasUserAvoid && data.avoid.length >= 8,
+    riskAcknowledged: data.highStakes
+      ? (data.hasUserConstraints || data.hasUserAvoid)
       : true,
   };
 }
 
 function calculateQualityScore(checklist, data) {
+  // Image requests don't need audience/context/format fields — score by visual specificity instead
+  if (isImagePromptRequestText(data.topic)) {
+    const topicWords = cleanText(data.topic, 1200).split(/\s+/).filter(Boolean);
+    const hasStyle = /\b(cinematic|portrait|product|fantasy|dark|moody|bright|vivid|minimal|vintage|retro|anime|illustration|professional|landscape|3d|render|cgi|studio|golden hour|dramatic|moody|surreal|dreamlike)\b/i.test(data.topic);
+    const hasSubject = /\b(me|myself|person|woman|man|girl|boy|human|model|product|nature|landscape|building|animal|logo|character|scene)\b/i.test(data.topic);
+    const hasRef = data.hasImageAttachmentClient;
+    let score = 50;
+    if (topicWords.length >= 5) score += 15;
+    if (hasStyle) score += 15;
+    if (hasSubject) score += 10;
+    if (hasRef) score += 10;
+    if (data.hasUserConstraints) score += 5;
+    return Math.min(95, score);
+  }
+
   const weights = {
-    clearGoal: 18,
-    audienceDefined: 14,
-    contextProvided: 16,
-    formatDefined: 12,
-    constraintsDefined: 12,
-    examplesIncluded: 8,
-    avoidanceDefined: 8,
-    riskAcknowledged: 12,
+    clearGoal: 22,
+    audienceDefined: 16,
+    contextProvided: 18,
+    formatDefined: 10,
+    constraintsDefined: 10,
+    examplesIncluded: 6,
+    avoidanceDefined: 6,
+    riskAcknowledged: 7,
   };
   const base = Object.entries(weights).reduce(
     (score, [key, weight]) => score + (checklist[key] ? weight : 0),
     0
   );
-  const specificityBonus = Math.min(8, Math.floor((data.topic.length + data.context.length) / 160));
-  const modeBonus = data.searchMode === 'precision' ? 4 : data.searchMode === 'deep' ? 6 : 0;
-  return Math.max(0, Math.min(100, base + specificityBonus + modeBonus));
+  const specificityBonus = Math.min(5, Math.floor((data.topic.length + data.context.length) / 200));
+  return Math.max(0, Math.min(95, base + specificityBonus));
 }
 
 function missingQuestions(checklist, data) {
   if (isImagePromptRequestText(data.topic)) {
     const questions = [];
-    if (!hasImageAttachment(data)) questions.push('Can you attach the reference image or describe the exact visual style?');
-    questions.push('Should the generated image keep the same aspect ratio, crop, and background as the reference?');
-    questions.push('Should the result be photorealistic, illustrated, cinematic, product-style, or another visual style?');
+    if (!hasImageAttachment(data)) questions.push('Can you describe the exact visual style, mood, and composition you want?');
+    questions.push('Should the image be photorealistic, illustrated, cinematic, product-style, or another visual style?');
+    questions.push('Are there specific colors, lighting, or background elements that must appear?');
     return questions.slice(0, 3);
   }
 
@@ -568,18 +953,23 @@ function missingQuestions(checklist, data) {
 }
 
 function cleanPromptOutput(prompt) {
-  const blockedLabel = /^(user request|goal|audience|context|deliverable|output format|tone|rules|response rules|provider fit|depth|original goal|topic\/request|topic|style or example reference|reasoning and accuracy rules|quality check before final answer|precision mode|deep search mode|preferred response structure|follow these limits|avoid this)\s*:/i;
-  const blockedLine = /^(silently identify|do not show this internal analysis|do not reveal hidden chain-of-thought|before finalizing|before the final answer, run a final quality check|for complex or research-heavy parts, break the task into sub-questions internally)/i;
-  const cleaned = String(prompt || '')
-    .split('\n')
-    .map((line) => line.trimEnd())
-    .map((line) => line.trim().replace(blockedLabel, '').trim())
+  const firstLineMetaLabel = /^(user request|goal|audience|context|deliverable|output format|tone|rules|response rules|provider fit|depth|original goal|topic\/request|topic|style or example reference|reasoning and accuracy rules|quality check before final answer|precision mode|deep search mode|preferred response structure|follow these limits|avoid this)\s*:/i;
+  const blockedLine = /^(silently identify|do not show this internal analysis|do not reveal hidden chain-of-thought|for complex or research-heavy parts, break the task into sub-questions internally)/i;
+  const lines = String(prompt || '').split('\n').map((line) => line.trimEnd());
+  const cleaned = lines
+    .map((line, index) => {
+      const trimmed = line.trim();
+      if (index === 0 && firstLineMetaLabel.test(trimmed)) {
+        return trimmed.replace(firstLineMetaLabel, '').trim();
+      }
+      return trimmed;
+    })
     .filter((line) => !blockedLine.test(line))
     .filter(Boolean)
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  return uniquePromptLines(normalizePromptWording(cleaned));
+  return uniquePromptLines(normalizeOutputWording(cleaned));
 }
 
 function cleanGeneratedPrompts(result) {
@@ -589,8 +979,8 @@ function cleanGeneratedPrompts(result) {
     shortPrompt: cleanPromptOutput(result.shortPrompt),
     advancedPrompt: cleanPromptOutput(result.advancedPrompt),
     trustPrompt: cleanPromptOutput(result.trustPrompt),
-    title: normalizePromptWording(result.title || ''),
-    suggestedAIMode: normalizePromptWording(result.suggestedAIMode || ''),
+    title: normalizeOutputWording(result.title || ''),
+    suggestedAIMode: normalizeOutputWording(result.suggestedAIMode || ''),
     missingInfoQuestions: cleanStringList(result.missingInfoQuestions),
     whyItWorks: cleanStringList(result.whyItWorks),
     verificationPlan: cleanStringList(result.verificationPlan),
@@ -602,7 +992,7 @@ function cleanGeneratedPrompts(result) {
 function cleanStringList(items) {
   const seen = new Set();
   return (Array.isArray(items) ? items : [])
-    .map((item) => normalizePromptWording(item))
+    .map((item) => normalizeOutputWording(item))
     .filter(Boolean)
     .filter((item) => {
       const key = item.toLowerCase();
@@ -615,7 +1005,7 @@ function cleanStringList(items) {
 function cleanTags(tags) {
   const seen = new Set();
   return (Array.isArray(tags) ? tags : [])
-    .map((tag) => normalizePromptWording(tag).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, ''))
+    .map((tag) => normalizeOutputWording(tag).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, ''))
     .filter(Boolean)
     .filter((tag) => {
       if (seen.has(tag)) return false;
@@ -626,7 +1016,7 @@ function cleanTags(tags) {
 }
 
 function truncateClean(value, maxLength = 80) {
-  const text = normalizePromptWording(value);
+  const text = normalizeOutputWording(value);
   if (text.length <= maxLength) return text;
   const sliced = text.slice(0, maxLength + 1);
   const lastSpace = sliced.lastIndexOf(' ');
@@ -640,63 +1030,146 @@ function avoidSentence(value) {
   return `Avoid ${text}.`;
 }
 
-function buildImagePrompt(data, depth = 'optimized') {
-  const attachedReference = hasImageAttachment(data);
-  const target = unwrapPromptRequest(data.topic) || data.topic;
-  const referenceLine = attachedReference
-    ? 'Use the attached reference image as the primary visual guide.'
-    : `Create an image based on this request: ${sentenceCase(target)}.`;
-  const fidelityLine = attachedReference
-    ? 'Match the reference as closely as possible in subject, composition, framing, camera angle, perspective, lighting, color palette, background, style, texture, mood, and level of detail.'
-    : 'Make the image visually specific, polished, and complete, with clear subject placement, composition, lighting, background, style, and mood.';
-  const safetyLine =
-    'Do not add extra objects, text, logos, watermarks, borders, distorted anatomy, random decorations, or unrelated background details.';
-  const exactnessLine =
-    'If exact duplication is not possible, create the closest faithful version while preserving the same overall look and visual intent.';
+function expandImageVisuals(topic) {
+  const t = (topic || '').toLowerCase();
+  const lines = [];
 
-  if (depth === 'short') {
-    return [
-      referenceLine,
-      fidelityLine,
-      safetyLine,
-      exactnessLine,
-      'Output only the final image.',
-    ].join('\n');
+  if (/\bcinematic\b/.test(t)) {
+    lines.push('Style: cinematic photography — dramatic directional lighting, deep contrasting shadows, single strong key light (e.g. window or practical light), subtle rim light separating subject from background.');
+    lines.push('Camera: 35mm or 85mm prime lens equivalent, shallow depth of field (f/1.4–f/2.8), natural background bokeh, slight film grain.');
+    lines.push('Aspect ratio: widescreen 2.39:1 or 16:9 cinematic framing.');
+    lines.push('Color grade: cinematic teal-and-orange palette, lifted blacks, muted highlights, or cool blue shadows — whichever best suits the mood.');
   }
 
-  const lines = [
-    referenceLine,
-    fidelityLine,
-    'Preserve the main subject, proportions, spatial relationships, visual hierarchy, lighting direction, color balance, and overall atmosphere.',
-    safetyLine,
-    exactnessLine,
-  ];
+  if (/\b(me|myself|portrait|headshot|person|woman|man|girl|boy|human|face|model|subject)\b/.test(t)) {
+    lines.push('Subject: well-composed portrait with the person as the clear focal point. Eyes sharp and in focus. Natural, proportional facial features — avoid distortion.');
+    if (!/\bcinematic\b/.test(t)) {
+      lines.push('Lighting: professional portrait lighting — soft key light, subtle fill, rim or hair light for depth and separation from background.');
+    }
+  }
 
-  if (data.hasUserConstraints) lines.push(`Respect this constraint: ${data.constraints}.`);
+  if (/\bproduct\b/.test(t)) {
+    lines.push('Product shot: sharp, clean focus on the product. Highlight texture, material quality, and fine detail. Studio-style lighting that eliminates harsh shadows while keeping definition.');
+  }
+
+  if (/\b(fantasy|magical|surreal|dreamlike|mystical|ethereal|enchanted)\b/.test(t)) {
+    lines.push('Style: fantasy digital art — ethereal atmospheric lighting, magical particles or glow effects, richly detailed world-building environment, vibrant saturated colors, epic or mystical mood.');
+  }
+
+  if (/\b(dark|moody|noir|dramatic|shadow|gothic|mysterious)\b/.test(t)) {
+    lines.push('Lighting: high-contrast low-key lighting — deep pools of shadow, minimal highlights, intense and atmospheric mood.');
+    lines.push('Color: dark desaturated palette, rich blacks, cool tones, selective color accents only where needed.');
+  }
+
+  if (/\b(bright|vibrant|colorful|vivid|bold|energetic|poppy)\b/.test(t)) {
+    lines.push('Color: vibrant high-saturation palette — bold contrasting colors, energetic and visually punchy composition.');
+  }
+
+  if (/\b(minimal|minimalist|clean|simple|modern|sleek)\b/.test(t)) {
+    lines.push('Style: minimalist — generous negative space, limited palette (2–3 colors max), strong geometric framing, nothing extraneous in frame.');
+  }
+
+  if (/\b(vintage|retro|analog|film look|old school|classic era|1970s?|1980s?|1990s?)\b/.test(t)) {
+    lines.push('Style: vintage/retro aesthetic — warm faded film tones, slight cross-processing, visible grain, era-appropriate visual details and color science.');
+  }
+
+  if (/\b(professional|corporate|business|linkedin|headshot)\b/.test(t)) {
+    lines.push('Style: professional business photography — clean neutral background (white, light gray, or gradient), even soft studio lighting, polished and confident appearance.');
+  }
+
+  if (/\b(anime|illustration|cartoon|drawing|digital art|2d art|3d render|render|cgi|concept art)\b/.test(t)) {
+    lines.push('Style: digital illustration or rendered art — stylized not photorealistic. Clean deliberate lines, defined shapes, purposeful color choices.');
+  }
+
+  if (/\b(landscape|nature|outdoor|scenery|environment|background scene|cityscape|architecture)\b/.test(t)) {
+    lines.push('Environment: rich atmospheric depth — distinct foreground, midground, and background layers. Natural lighting that matches the described time of day and weather mood.');
+  }
+
+  if (/\b(golden hour|sunset|sunrise|dusk|dawn|magic hour)\b/.test(t)) {
+    lines.push('Lighting: golden hour warm tones — soft directional orange-pink light, long shadows, haze or atmospheric glow on the horizon.');
+  }
+
+  if (/\b(studio|white background|clean background|isolated)\b/.test(t)) {
+    lines.push('Background: clean studio background — pure white, seamless gray, or gradient. Even diffused lighting with no harsh shadows on the background surface.');
+  }
+
+  return lines;
+}
+
+function buildImagePrompt(data, depth = 'optimized') {
+  const hasRef = hasImageAttachment(data);
+  const target = unwrapPromptRequest(data.topic) || data.topic;
+
+  if (hasRef) {
+    const lines = [
+      'I have a reference image attached to this prompt. When using this prompt in an image tool, attach the reference image to your request.',
+      'Match the reference as closely as possible: preserve the subject, composition, framing, camera angle, lighting, color palette, background, style, texture, mood, and level of detail.',
+      'Do not add text, logos, watermarks, borders, or objects not visible in the reference.',
+    ];
+    const visualExpansions = expandImageVisuals(data.topic);
+    if (visualExpansions.length) {
+      lines.push('');
+      visualExpansions.forEach(l => lines.push(l));
+    }
+    if (depth === 'advanced') {
+      lines.push('Before generating, note the dominant colors, lighting direction, focal point, depth of field, and any repeating textures or patterns that define the reference\'s visual identity.');
+    }
+    lines.push('If exact duplication is not possible, create the closest faithful version while preserving the same overall visual intent.');
+    if (data.hasUserConstraints) lines.push(`Additional requirement: ${data.constraints}.`);
+    lines.push('Do not add unrelated objects, text, logos, or watermarks. Output the final image only.');
+    return lines.filter(l => l !== undefined).join('\n').trim();
+  }
+
+  // No reference — build a rich, keyword-expanded prompt
+  const visualExpansions = expandImageVisuals(data.topic);
+  const lines = [`Create an image: ${sentenceCase(target)}.`, ''];
+
+  if (visualExpansions.length) {
+    visualExpansions.forEach(l => lines.push(l));
+    lines.push('');
+  } else {
+    lines.push('Make the image visually specific: clearly define the subject, composition, lighting style, color palette, background, and overall mood and atmosphere.');
+    lines.push('');
+  }
+
+  lines.push('Composition: clear subject placement, intentional framing, deliberate use of positive and negative space.');
 
   if (depth === 'advanced') {
-    lines.push(
-      'Before generating, visually inspect the reference for subject, setting, composition, lens feel, lighting, colors, materials, textures, style, and any details that must remain consistent.',
-      'Generate one cohesive final image, not a collage, explanation, or list of options.'
-    );
-  } else {
-    lines.push('Generate one cohesive final image, not an explanation or list of options.');
+    lines.push('');
+    lines.push('Before generating, plan: (1) subject placement and focal point, (2) lighting direction and quality, (3) color harmony and palette, (4) texture and surface details, (5) overall emotional atmosphere. Ensure the result reads as a deliberately crafted image, not a random snapshot.');
   }
 
-  return lines.join('\n');
+  if (data.hasUserConstraints) lines.push(`Additional requirement: ${data.constraints}.`);
+  lines.push('Do not add unrelated objects, text, logos, watermarks, or random decorations. Output the final image only.');
+  return lines.filter(l => l !== undefined).join('\n').trim();
 }
 
 function buildImageTrustPrompt(data) {
+  const hasRef = hasImageAttachment(data);
+  const target = sentenceCase(unwrapPromptRequest(data.topic) || data.topic);
+  const visualExpansions = expandImageVisuals(data.topic);
+
   const lines = [
-    hasImageAttachment(data)
-      ? 'Use the attached reference image as the main visual guide.'
-      : `Create an image based on this request: ${sentenceCase(unwrapPromptRequest(data.topic) || data.topic)}.`,
-    'Match the requested composition, style, lighting, color palette, subject placement, background, and mood as closely as the image tool allows.',
-    'Do not invent text, logos, watermarks, private identity details, or extra objects that are not requested or visible in the reference.',
-    'If exact duplication is not possible, create the closest faithful version while keeping the same visual intent.',
-    'Output only the final image.',
-  ];
-  return lines.join('\n');
+    hasRef
+      ? 'I have a reference image. Attach it to this request when using an image tool.'
+      : `Create an image: ${target}.`,
+    hasRef
+      ? 'Match the reference composition, subject, lighting, colors, style, and mood as closely as the image tool allows. Preserve all defining visual characteristics.'
+      : '',
+  ].filter(Boolean);
+
+  if (visualExpansions.length) {
+    lines.push('');
+    visualExpansions.forEach(l => lines.push(l));
+  } else if (!hasRef) {
+    lines.push('Define clearly: subject, composition, lighting, color palette, style, and mood. Do not leave any visual dimension ambiguous.');
+  }
+
+  lines.push('');
+  lines.push('Verification: do not add text, logos, watermarks, or unrelated elements. Faces and anatomy should look natural and undistorted. If a reference was provided, confirm it was actually used before evaluating the output.');
+  if (hasRef) lines.push('If exact duplication is not possible, create the closest faithful version.');
+  lines.push('Output the final image only.');
+  return lines.filter((l, i, a) => !(l === '' && (a[i - 1] === '' || i === 0))).join('\n');
 }
 
 function buildPrompt(data, depth = 'optimized') {
@@ -704,68 +1177,151 @@ function buildPrompt(data, depth = 'optimized') {
     return buildImagePrompt(data, depth);
   }
 
-  const target = AI_TOOLS[data.tool];
-  const role = `Act as an ${roleForUseCase(data.useCase)}.`;
-  const audienceSentence =
-    data.hasUserAudience || (data.audience && data.audience !== 'general users')
-      ? `Write it so it is useful for ${data.audience}.`
-      : 'Make it easy to understand and useful for the person asking.';
-  const contextSentence = data.context
-    ? `Use this background context while answering: ${data.context}.`
-    : 'If important context is missing, make only reasonable assumptions and state them briefly.';
-  const exampleSentence = data.examples ? `Match this useful style or reference when helpful: ${data.examples}` : '';
-  const verificationSentence =
-    data.searchMode === 'deep'
-      ? 'Separate facts from assumptions, flag anything that needs current verification, and do not invent citations, statistics, dates, prices, policies, or source names.'
-      : data.searchMode === 'precision'
-        ? 'Be precise, check for ambiguity, avoid unsupported claims, and include only details that directly improve the answer.'
-        : 'Use accurate plain language, and say when a fact or recommendation is uncertain.';
+  const tool = data.tool;
+  const role = `Act as an ${roleForUseCase(data.useCase, data.topic)}.`;
+  const taskLine = promptTaskSentence(data.topic);
+  const deliverables = buildDeliverables(data);
+  const directive = data.intent ? executionDirective(data.intent, data.ambiguity) : null;
 
+  const audienceLine = (data.hasUserAudience || (data.audience && data.audience !== 'general users'))
+    ? `Audience: ${data.audience}.`
+    : '';
+  const formatLine = `Format: ${data.outputFormat}.`;
+  const contextLine = data.context ? data.context : '';
+  const verificationLine =
+    data.searchMode === 'deep'
+      ? 'Separate facts from assumptions. Flag any claim that needs verification from a current or primary source. Do not invent statistics, citations, dates, prices, laws, or policies.'
+      : data.searchMode === 'precision'
+        ? 'Be precise. Resolve any ambiguity, check edge cases, and keep the answer tightly aligned with the request.'
+        : 'Use accurate plain language. Say clearly when something is uncertain or should be verified.';
+  const highStakesLine = data.highStakes
+    ? 'This involves a high-stakes domain (legal, medical, financial, or security). Always recommend professional review before acting. Do not provide specific licensed advice.'
+    : '';
+  const constraintLine = data.hasUserConstraints ? data.constraints : '';
+  const avoidLine = data.hasUserAvoid ? avoidSentence(data.avoid) : '';
+  const compoundLine = data.isCompoundTask ? 'This request covers multiple domains — address all aspects.' : '';
+  const langLine = data.hasNonLatinScript ? "Respond in the same language as the user's request." : '';
+
+  // Short variant — one tight sentence regardless of tool
   if (depth === 'short') {
     return [
+      directive,
       role,
-      promptTaskSentence(data.topic),
-      `${audienceSentence} Return it as a ${data.outputFormat}. ${toneSentence(data.tone)} ${verificationSentence}`,
-    ].join('\n');
+      taskLine,
+      [audienceLine, formatLine].filter(Boolean).join(' '),
+      highStakesLine,
+      verificationLine,
+      langLine,
+    ].filter(Boolean).join(' ');
   }
 
-  const lines = [
-    role,
-    promptTaskSentence(data.topic),
-    `${audienceSentence} Return it as a ${data.outputFormat}. ${toneSentence(data.tone)}`,
-    'Make the answer specific, useful, and easy to act on.',
-    contextSentence,
-    verificationSentence,
-    'If critical information is missing, ask up to three concise clarifying questions. Otherwise, make reasonable assumptions and state them briefly.',
-  ];
-
-  if (data.hasUserConstraints) lines.push(`Respect this constraint: ${data.constraints}.`);
-  if (data.hasUserAvoid) lines.push(avoidSentence(data.avoid));
-  if (data.tool !== 'any-ai') lines.push(`Use wording that works well in ${target.label}.`);
-
-  if (data.examples) {
-    lines.push(exampleSentence);
+  // ── Claude: XML context blocks (Claude follows structured XML reliably) ──
+  if (tool === 'claude') {
+    const lines = [directive, role, '', taskLine, ''];
+    if (deliverables.length) {
+      if (depth === 'advanced') {
+        lines.push('Structure your response with these sections:');
+        deliverables.forEach((d, i) => lines.push(`${i + 1}. ${d}`));
+        lines.push(`${deliverables.length + 1}. Assumptions you made and what to verify before acting`);
+      } else {
+        lines.push('Please cover:');
+        deliverables.forEach((d, i) => lines.push(`${i + 1}. ${d}`));
+      }
+      lines.push('');
+    }
+    const contextBlock = [audienceLine, formatLine, contextLine ? `Background: ${contextLine}` : ''].filter(Boolean);
+    if (contextBlock.length) {
+      lines.push('<context>');
+      contextBlock.forEach((l) => lines.push(l));
+      lines.push('</context>');
+      lines.push('');
+    }
+    const ruleBlock = [verificationLine, highStakesLine, constraintLine, avoidLine, compoundLine, langLine].filter(Boolean);
+    if (ruleBlock.length) {
+      lines.push('<constraints>');
+      ruleBlock.forEach((l) => lines.push(l));
+      if (depth === 'advanced') lines.push('State your assumptions explicitly. Flag anything uncertain.');
+      lines.push('</constraints>');
+    }
+    return lines.filter((l) => l !== undefined).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  if (data.searchMode === 'precision') {
-    lines.push(
-      'Use a precision pass: resolve ambiguity, cover edge cases, and keep the final answer tightly aligned with the request.'
-    );
+  // ── ChatGPT: Markdown section headers (GPT follows ## headers reliably) ──
+  if (tool === 'chatgpt') {
+    const lines = ['## Role', role, '', '## Task', ...(directive ? [directive, ''] : []), taskLine, ''];
+    if (deliverables.length) {
+      lines.push('## Deliverables');
+      deliverables.forEach((d, i) => lines.push(`${i + 1}. ${d}`));
+      if (depth === 'advanced') lines.push(`${deliverables.length + 1}. State your assumptions and what to verify before acting`);
+      lines.push('');
+    }
+    if (audienceLine || formatLine) {
+      lines.push('## Format');
+      if (audienceLine) lines.push(audienceLine);
+      lines.push(formatLine);
+      lines.push('');
+    }
+    const rules = [verificationLine, highStakesLine, constraintLine, avoidLine, compoundLine, langLine].filter(Boolean);
+    if (rules.length) {
+      lines.push('## Rules');
+      rules.forEach((r) => lines.push(`- ${r}`));
+    }
+    if (contextLine) {
+      lines.push('');
+      lines.push('## Context');
+      lines.push(contextLine);
+    }
+    return lines.filter((l) => l !== undefined).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  if (data.searchMode === 'deep') {
-    lines.push(
-      'For research-heavy claims, separate facts from assumptions and list what should be verified with current or primary sources.'
-    );
+  // ── Gemini: Outline/hierarchy format (Gemini follows bullet hierarchy well) ──
+  if (tool === 'gemini') {
+    const lines = [directive, role, '', taskLine, ''];
+    if (deliverables.length) {
+      lines.push('Cover these points:');
+      deliverables.forEach((d) => lines.push(`- ${d}`));
+      if (depth === 'advanced') lines.push('- State your assumptions and list what to verify before the user acts');
+      lines.push('');
+    }
+    const meta = [audienceLine, formatLine, contextLine ? `Background: ${contextLine}` : ''].filter(Boolean);
+    if (meta.length) {
+      lines.push('Context:');
+      meta.forEach((m) => lines.push(`  ${m}`));
+      lines.push('');
+    }
+    const rules = [verificationLine, highStakesLine, constraintLine, avoidLine, compoundLine, langLine].filter(Boolean);
+    if (rules.length) {
+      lines.push('Requirements:');
+      rules.forEach((r) => lines.push(`  • ${r}`));
+    }
+    return lines.filter((l) => l !== undefined).join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  if (depth === 'advanced') {
-    lines.push(
-      'Organize the response so it starts with the final usable answer, then gives brief assumptions, important tradeoffs or verification needs, and clear next actions.'
-    );
+  // ── Default: natural paragraphs with numbered deliverables (any-ai, perplexity, grok, copilot, meta-ai) ──
+  const lines = [directive, role, '', taskLine];
+  if (deliverables.length) {
+    lines.push('');
+    if (depth === 'advanced') {
+      lines.push('Structure your response with these sections:');
+      deliverables.forEach((d, i) => lines.push(`${i + 1}. ${d}`));
+      lines.push(`${deliverables.length + 1}. Key assumptions made and what the user should verify before relying on this answer`);
+    } else {
+      lines.push('Please cover:');
+      deliverables.forEach((d, i) => lines.push(`${i + 1}. ${d}`));
+    }
   }
-
-  return lines.filter(Boolean).join('\n');
+  lines.push('');
+  if (audienceLine) lines.push(audienceLine);
+  lines.push(formatLine);
+  if (contextLine) lines.push(`Context: ${contextLine}`);
+  lines.push(verificationLine);
+  lines.push('If critical context is missing, state your assumption briefly and continue.');
+  if (highStakesLine) lines.push(highStakesLine);
+  if (constraintLine) lines.push(`Constraint: ${constraintLine}`);
+  if (avoidLine) lines.push(avoidLine);
+  if (compoundLine) lines.push(compoundLine);
+  if (langLine) lines.push(langLine);
+  return lines.filter((l) => l !== undefined).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function buildTrustPrompt(data) {
@@ -774,20 +1330,208 @@ function buildTrustPrompt(data) {
   }
 
   const target = AI_TOOLS[data.tool];
-  const opening = data.tool === 'any-ai'
-    ? 'Act as a careful, source-aware assistant.'
-    : `Act as a careful, source-aware assistant using ${target.label}.`;
-  return [
-    `${opening} ${promptTaskSentence(data.topic)}`,
-    intentInstruction(data),
-    `${data.hasUserAudience || data.audience !== 'general users' ? `Write it so it is useful for ${data.audience}. ` : ''}Return it as a ${data.outputFormat}. ${toneSentence(data.tone)}`,
-    data.context ? `Use this context: ${data.context}` : 'If context is missing, state reasonable assumptions briefly.',
-    data.hasUserConstraints ? `Respect this constraint: ${data.constraints}.` : '',
+  const role = `${roleForUseCase(data.useCase, data.topic)}${data.tool !== 'any-ai' ? ` optimized for ${target.label}` : ''}`;
+  const deliverables = buildDeliverables(data);
+  const task = promptTaskSentence(data.topic);
+  const directive = data.intent ? executionDirective(data.intent, data.ambiguity) : null;
+
+  const contextLines = [
+    (data.hasUserAudience || (data.audience && data.audience !== 'general users')) ? `Audience: ${data.audience}.` : '',
+    `Format: ${data.outputFormat}.`,
+    data.context ? `Context: ${data.context}` : '',
+    data.highStakes ? 'This involves a high-stakes domain (legal, medical, financial, or security). Recommend professional review before acting. Do not provide specific licensed advice.' : '',
+    data.hasUserConstraints ? `Constraint: ${data.constraints}` : '',
     data.hasUserAvoid ? avoidSentence(data.avoid) : '',
-    'If critical information is missing, ask up to three concise clarifying questions. Otherwise, make reasonable assumptions and state them briefly.',
-    ...accuracyInstruction(data),
-    'End with one practical next step the user can take before relying on the answer.',
-  ].join('\n');
+    data.tool !== 'any-ai' && target?.guidance ? target.guidance : '',
+    data.isCompoundTask ? 'This request covers multiple domains — address all aspects.' : '',
+    data.hasNonLatinScript ? "Respond in the same language as the user's request." : '',
+  ].filter(Boolean);
+
+  const verificationRules = [
+    'Clearly separate facts you are confident about from assumptions or inferences.',
+    'Do not invent statistics, citations, source names, prices, dates, policies, or legal/medical/technical claims.',
+    'If you are uncertain about something, say so explicitly and explain how to verify it.',
+    ...(data.searchMode === 'deep' ? [
+      'Flag any claim that should be checked against a current or primary source before acting on it.',
+      'After your answer, list 2-3 things the user should verify externally.',
+    ] : []),
+    'End with one concrete next step the user should take before relying on this answer.',
+  ];
+
+  const tool = data.tool;
+
+  if (tool === 'claude') {
+    const lines = [directive, `Act as an ${role}.`, '', task];
+    if (deliverables.length) {
+      lines.push('');
+      lines.push('Please cover:');
+      deliverables.forEach((d, i) => lines.push(`${i + 1}. ${d}`));
+    }
+    lines.push('');
+    lines.push('<context>');
+    contextLines.forEach(l => lines.push(l));
+    lines.push('</context>');
+    lines.push('');
+    lines.push('<verification_rules>');
+    verificationRules.forEach(r => lines.push(`- ${r}`));
+    lines.push('</verification_rules>');
+    return lines.filter((l, i, a) => !(l === '' && a[i - 1] === '')).join('\n');
+  }
+
+  if (tool === 'chatgpt') {
+    const lines = [
+      '## Role',
+      `Act as an ${role}.`,
+      '',
+      '## Task',
+      ...(directive ? [directive, ''] : []),
+      task,
+    ];
+    if (deliverables.length) {
+      lines.push('');
+      lines.push('## Deliverables');
+      deliverables.forEach((d, i) => lines.push(`${i + 1}. ${d}`));
+    }
+    if (contextLines.length) {
+      lines.push('');
+      lines.push('## Context');
+      contextLines.forEach(l => lines.push(l));
+    }
+    lines.push('');
+    lines.push('## Verification Rules');
+    verificationRules.forEach(r => lines.push(`- ${r}`));
+    return lines.join('\n');
+  }
+
+  if (tool === 'gemini') {
+    const lines = [directive, `Act as an ${role}.`, '', task];
+    if (deliverables.length) {
+      lines.push('');
+      lines.push('Cover these points:');
+      deliverables.forEach(d => lines.push(`- ${d}`));
+    }
+    if (contextLines.length) {
+      lines.push('');
+      contextLines.forEach(l => lines.push(l));
+    }
+    lines.push('');
+    lines.push('Verification requirements:');
+    verificationRules.forEach(r => lines.push(`  • ${r}`));
+    return lines.filter((l, i, a) => !(l === '' && a[i - 1] === '')).join('\n');
+  }
+
+  // Default: natural paragraphs (any-ai, perplexity, grok, copilot, meta-ai)
+  const parts = [directive, `Act as an ${role}.`, '', task];
+  if (deliverables.length) {
+    parts.push('');
+    parts.push('Please cover:');
+    deliverables.forEach((d, i) => parts.push(`${i + 1}. ${d}`));
+  }
+  if (contextLines.length) {
+    parts.push('');
+    contextLines.forEach(l => parts.push(l));
+  }
+  parts.push('');
+  parts.push('Verification rules (apply these throughout your response):');
+  verificationRules.forEach(r => parts.push(`- ${r}`));
+  return parts.filter(Boolean).join('\n');
+}
+
+function dynamicWhyItWorks(data) {
+  const imageRequest = isImagePromptRequestText(data.topic);
+  const hasRef = hasImageAttachment(data);
+  if (imageRequest) {
+    const lines = [];
+    if (hasRef) {
+      lines.push('It instructs your image tool to use the attached reference image as the primary visual guide — you control the fidelity.');
+    } else {
+      lines.push('It gives the image tool a direct visual task with specific requirements for subject, style, composition, and mood.');
+    }
+    lines.push('It names the visual details that matter most: subject, composition, framing, lighting, color palette, style, and atmosphere.');
+    lines.push('It prevents common image-generation mistakes: extra objects, random text, watermarks, distorted anatomy, and unrelated backgrounds.');
+    if (data.highStakes) lines.push('It includes a safety note because this image type may involve sensitive or privacy-relevant content.');
+    lines.push(`${SEARCH_MODES[data.searchMode].label} mode is matched to a visual task: clear specification rather than open-ended research.`);
+    return lines.slice(0, 5);
+  }
+
+  const ucLabel = data.useCase.replace('-', ' ');
+  const topicSnippet = data.topic.length > 70 ? `${data.topic.slice(0, 67)}...` : data.topic;
+  const lines = [];
+  lines.push(`It turns your ${ucLabel} request into a clean AI-ready instruction without metadata labels cluttering the copied prompt.`);
+  lines.push(`It gives the AI a clear role, specific task, audience, output format, and verification guardrails tailored to: "${topicSnippet}".`);
+  if (data.highStakes) {
+    lines.push('It adds a high-stakes domain warning so the AI recommends professional review and avoids giving specific licensed advice.');
+  } else {
+    lines.push('It asks the AI to clarify only when critical information is genuinely missing, so you still get a fast, useful answer.');
+  }
+  lines.push('The Trust version pushes the AI to admit uncertainty, flag unverified claims, and tell you what to check before acting on the answer.');
+  lines.push(`${SEARCH_MODES[data.searchMode].label} mode adds: ${SEARCH_MODES[data.searchMode].description.toLowerCase()}`);
+  if (data.hasUserContext) lines.push('Your additional context is woven in so the AI starts with your background rather than guessing at it.');
+  if (data.tool !== 'any-ai') lines.push(`The prompt is tuned for ${AI_TOOLS[data.tool].label} to get the best response from that specific tool.`);
+  return lines.slice(0, 5);
+}
+
+function dynamicVerificationPlan(data) {
+  const imageRequest = isImagePromptRequestText(data.topic);
+  const hasRef = hasImageAttachment(data);
+  if (imageRequest) {
+    return [
+      'Check whether the output preserves the requested composition, subject placement, lighting, and mood.',
+      'Look for accidental added text, logos, watermarks, extra objects, or distorted anatomy.',
+      hasRef
+        ? 'Confirm the receiving tool actually used your reference image before judging the output.'
+        : 'Try adding a reference image for better fidelity if the result misses the look you wanted.',
+      'Regenerate with stronger constraints if the result changes the background, crop, or main subject too much.',
+    ].filter(Boolean);
+  }
+
+  const steps = [];
+  if (data.highStakes) {
+    steps.push('Have a licensed professional (legal, medical, financial, or security expert) review any advice before acting on it.');
+    steps.push('Cross-check specific claims, numbers, policies, or regulations against official or primary sources.');
+  } else {
+    steps.push('Confirm key facts, dates, prices, policies, and statistics against primary or current sources before acting.');
+  }
+  steps.push('Check whether the AI made assumptions that were not in your prompt and decide if they are valid for your situation.');
+  if (data.useCase === 'coding') {
+    steps.push('Test generated code in a safe environment before deploying. Review for security issues, edge cases, and error handling.');
+  } else if (data.useCase === 'writing') {
+    steps.push('Read the output aloud to catch awkward phrasing and confirm the tone matches your audience and purpose.');
+  } else {
+    steps.push('If the answer affects a real decision, ask the AI to list its assumptions and flag what it cannot verify with confidence.');
+  }
+  steps.push('Provide verified source material or specific corrections and ask the AI to revise if needed.');
+  return steps.slice(0, 4);
+}
+
+function dynamicRedFlags(data) {
+  const imageRequest = isImagePromptRequestText(data.topic);
+  const hasRef = hasImageAttachment(data);
+  if (imageRequest) {
+    return [
+      'The output adds text, logos, watermarks, borders, or unrelated objects not requested.',
+      hasRef
+        ? 'The subject, camera angle, crop, lighting, or background no longer matches the reference.'
+        : 'The visual style, mood, or subject does not match the description.',
+      'People, hands, faces, or product shapes look distorted or unnatural.',
+      'The tool refuses the request without explanation — try adjusting the description.',
+    ].filter(Boolean);
+  }
+
+  const flags = [];
+  flags.push('The answer gives exact numbers, quotes, citations, laws, or policies without naming a verifiable source.');
+  if (data.highStakes) {
+    flags.push('The AI gives specific licensed advice (legal, medical, financial, security) without recommending professional review first.');
+  } else {
+    flags.push('The AI sounds confident even though your prompt did not provide enough context for a certain answer.');
+  }
+  if (data.useCase === 'coding') {
+    flags.push('Generated code uses deprecated methods, ignores error handling, or has obvious security issues (unescaped input, SQL strings, eval, etc.).');
+  } else {
+    flags.push('The output is too generic and does not match the audience, constraints, or format you requested.');
+  }
+  flags.push('The answer is significantly shorter or longer than expected without a clear reason.');
+  return flags.slice(0, 4);
 }
 
 function promptPackageIssues(result, data) {
@@ -802,7 +1546,8 @@ function promptPackageIssues(result, data) {
       continue;
     }
 
-    if (prompt.length < 60 && field !== 'shortPrompt') {
+    const minLen = (field === 'advancedPrompt') ? 250 : (field === 'optimizedPrompt') ? 180 : 60;
+    if (prompt.length < minLen) {
       issues.push(`${field} is too short`);
     }
 
@@ -815,13 +1560,12 @@ function promptPackageIssues(result, data) {
 
     if (imageRequest) {
       if (recursivePromptPattern.test(prompt)) {
-        issues.push(`${field} is recursive instead of image-ready`);
-      }
-      if (!/reference|attached|image|visual/i.test(prompt)) {
-        issues.push(`${field} does not describe the image-generation task`);
+        const hasOtherTokens = /act as|return|use|include|avoid|output|generate|create|write|explain|describe|format|answer|respond/i.test(prompt.replace(recursivePromptPattern, ''));
+        if (!hasOtherTokens) issues.push(`${field} is recursive instead of image-ready`);
       }
     } else if (promptRequest && recursivePromptPattern.test(prompt)) {
-      issues.push(`${field} asks for another prompt instead of the final task`);
+      const hasOtherTokens = /act as|return|use|include|avoid|output|generate|create|write|explain|describe|format|answer|respond/i.test(prompt.replace(recursivePromptPattern, ''));
+      if (!hasOtherTokens) issues.push(`${field} asks for another prompt instead of the final task`);
     }
   }
 
@@ -845,48 +1589,7 @@ function fallbackGenerate(data) {
   const imageRequest = isImagePromptRequestText(data.topic);
   const title = imageRequest
     ? 'Image generation prompt'
-    : truncateClean(`${data.useCase.replace('-', ' ')} prompt: ${data.goal}`, 80);
-  const whyItWorks = imageRequest
-    ? [
-        'It gives the image tool a direct visual task instead of asking it to write another prompt.',
-        'It tells the AI to use the attached reference image as the main guide.',
-        'It names the visual details that matter: subject, composition, framing, lighting, colors, style, mood, and detail level.',
-        'It prevents common image-generation mistakes like extra objects, random text, watermarks, distorted anatomy, and unrelated backgrounds.',
-        'It avoids claiming the app can inspect details that only the receiving image tool can see.',
-      ]
-    : [
-        'It turns the human request into one clean AI-ready instruction without forcing metadata labels into the copied prompt.',
-        'It gives the AI enough role, context, tone, format, and guardrails to understand the task quickly.',
-        'It asks the AI to clarify only when needed, so users still get fast prompts instead of extra form work.',
-        'The trust version pushes the AI to admit uncertainty, avoid fake sources, and show what must be verified.',
-        `${SEARCH_MODES[data.searchMode].label} adds the right level of rigor without promising impossible accuracy.`,
-      ];
-  const verificationPlan = imageRequest
-    ? [
-        'Check whether the output preserves the reference composition, subject placement, lighting, colors, and mood.',
-        'Look for accidental added text, logos, watermarks, extra objects, warped faces, distorted hands, or broken geometry.',
-        'Regenerate with stronger constraints if the result changes the background, crop, perspective, or main subject too much.',
-        'For copyrighted, branded, or real-person references, make sure your use is allowed before publishing.',
-      ]
-    : [
-        'Confirm facts, dates, prices, policies, and statistics against primary or current sources.',
-        'Check whether the AI made assumptions that were not provided in the prompt.',
-        'Review high-stakes recommendations with a qualified human before acting.',
-        'Ask the AI to revise the answer after you provide verified source material.',
-      ];
-  const redFlags = imageRequest
-    ? [
-        'The output adds text, logos, watermarks, borders, or unrelated objects.',
-        'The subject, camera angle, crop, lighting, or background no longer matches the reference.',
-        'People, hands, faces, product shapes, or small details look distorted.',
-        'The tool refuses exact duplication and needs a “closest faithful version” prompt instead.',
-      ]
-    : [
-        'The answer gives exact numbers, quotes, citations, laws, or policies without a source.',
-        'The AI sounds certain even though the prompt did not provide enough context.',
-        'The output affects money, health, legal rights, security, privacy, or compliance.',
-        'The answer is too generic and does not match the audience, constraints, or format.',
-      ];
+    : truncateClean(`${data.useCase.replace('-', ' ')} prompt: ${data.topic}`, 80);
 
   return cleanGeneratedPrompts({
     optimizedPrompt: buildPrompt(data),
@@ -894,19 +1597,23 @@ function fallbackGenerate(data) {
     advancedPrompt: buildPrompt(data, 'advanced'),
     trustPrompt: buildTrustPrompt(data),
     missingInfoQuestions: missingQuestions(checklist, data),
-    whyItWorks,
-    verificationPlan,
-    redFlags,
+    whyItWorks: dynamicWhyItWorks(data),
+    verificationPlan: dynamicVerificationPlan(data),
+    redFlags: dynamicRedFlags(data),
     qualityScore,
     checklist,
     suggestedAIMode:
       qualityScore >= 80
         ? imageRequest
-          ? `Use this directly in an image-capable AI tool with the same reference image attached.`
-          : `Use this directly in ${AI_TOOLS[data.tool].label}, then iterate with follow-up questions.`
-        : 'Answer the missing-info questions first, then regenerate for a stronger prompt.',
+          ? 'Use this prompt directly in an image-capable AI tool.'
+          : `Use this in ${AI_TOOLS[data.tool].label}, then iterate with follow-up questions.`
+        : qualityScore >= 50
+          ? imageRequest
+            ? 'Good to go — or add more visual detail above for a stronger result.'
+            : `Ready to use in ${AI_TOOLS[data.tool].label}. Answer the questions above to make it even stronger.`
+          : 'Answer the missing-info questions above first, then regenerate for a stronger prompt.',
     title,
-    tags: cleanTags(Array.from(new Set([data.tool, data.useCase, data.searchMode, data.outputFormat || 'prompt', imageRequest ? 'reference-image' : data.tone || 'business']))),
+    tags: cleanTags(Array.from(new Set([data.tool, data.useCase, data.searchMode, data.outputFormat || 'prompt', imageRequest ? 'image' : data.tone || 'business']))),
     provenance: 'local-fallback',
   });
 }
@@ -924,61 +1631,304 @@ function parseOutputText(response) {
 }
 
 async function generateWithOpenAI(data) {
-  const response = await client.responses.create({
-    model: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
-    instructions: [
-      'You are PromptPilot, an expert prompt optimization assistant for business teams and mobile-first users.',
-      'Create one copy-paste-ready prompt that acts as a middle layer between a human request and an AI assistant.',
-      'The generated prompt must read like a polished instruction the user can paste into ChatGPT, Claude, Gemini, Grok, Meta AI, Perplexity, Copilot, or another assistant.',
-      'Do not format optimizedPrompt, shortPrompt, advancedPrompt, or trustPrompt as metadata forms.',
-      'Use clean, professional English. Fix user typos in the generated prompt while preserving user-provided names, product names, brand names, file names, and exact quoted text.',
-      'Never invent names, people, companies, products, tools, file names, links, sources, or private details that the user did not provide.',
-      'Every prompt string must be copy-paste-ready and must not contain spelling errors, duplicated sentences, malformed punctuation, or contradictory instructions.',
-      'Do not include labels like "User request:", "Goal:", "Audience:", "Context:", "Deliverable:", "Tone:", "Rules:", "Response rules:", "Original goal:", or "Provider fit:" inside the generated prompt strings.',
-      'Do not include internal-process phrases such as "Silently identify", "Do not reveal hidden chain-of-thought", "Do not show internal analysis", or "Before finalizing".',
-      'It is fine to use natural sentences and short bullets, but the prompt should feel like a complete instruction, not a checklist copied from a form.',
-      'Do not use XML, HTML, markdown code fences, or angle-bracket tags such as <prompt_packet> or <user_request>.',
-      'Support many AI tools, including ChatGPT, Claude, Gemini, Grok, Meta AI, Perplexity, Copilot, and other assistants.',
-      'Do not promise that any AI model will produce guaranteed 99% accurate answers; frame 99% as a clarity and verification target.',
-      'Make the prompt LLM-friendly by clearly encoding role, task, output expectations, constraints, and verification behavior in natural language.',
-      'When the user asks for a prompt to generate an image, output the actual image-generation prompt. Do not tell another AI to "give me a prompt"; tell the image tool what to create.',
-      'For attached image/reference-image requests, the prompt should say to use the attached reference image as the visual guide and match subject, composition, perspective, lighting, colors, style, mood, and details as closely as possible.',
-      'For image-generation prompts, avoid generic research-assistant language, citations, source verification, and answer-format instructions unless the user explicitly asks for research.',
-      'If the user asks for a prompt, unwrap the target task. For example, "give me a prompt to write an email" should produce a prompt that tells the receiving AI to write the email, not a prompt that asks for another prompt.',
-      'For short or random user requests, infer the likely intent and add enough context, assumptions, output expectations, and verification behavior for another AI to answer well.',
-      'The prompt should ask clarifying questions only when missing information would materially change the answer; otherwise it should proceed with stated assumptions.',
-      'The prompt must include anti-hallucination behavior: do not invent facts, label uncertainty, and explain what needs verification.',
-      'trustPrompt should also be a paste-ready prompt, not a separate explanation. It should discourage confident guessing, fake citations, and unverified factual claims.',
-      'Treat searchMode as the user-selected rigor level: normal is balanced, precision is meticulous quality-control, and deep is research-oriented verification.',
-      'Prefer concise, practical language for everyday users. The user wants the prompt, not a long explanation about the prompt.',
-      'Return only JSON that matches the provided schema.',
-    ].join('\n'),
-    input: [
-      {
-        role: 'user',
-        content: [
-          {
-            type: 'input_text',
-            text: `Create a structured prompt package for the selected AI tool from this request:\n${JSON.stringify(data, null, 2)}`,
-          },
-        ],
-      },
-    ],
-    text: {
-      format: {
-        type: 'json_schema',
-        name: 'promptpilot_generation',
-        strict: true,
-        schema: responseSchema,
-      },
-    },
-  });
+  const toolGuidance = data.tool !== 'any-ai' && AI_TOOLS[data.tool]?.guidance
+    ? `When generating prompts targeted at ${AI_TOOLS[data.tool].label}: ${AI_TOOLS[data.tool].guidance}`
+    : '';
 
-  const { result } = ensurePromptPackageQuality(JSON.parse(parseOutputText(response)), data);
-  return result;
+  const modeGuidance =
+    data.searchMode === 'deep'
+      ? 'The user selected Deep mode. Build prompts that separate facts from assumptions, flag items needing external verification, and ask the AI to cite uncertainty explicitly.'
+      : data.searchMode === 'precision'
+        ? 'The user selected Precision mode. Build prompts that resolve ambiguity, check edge cases, and demand high-quality, tightly-scoped answers.'
+        : 'The user selected Normal mode. Build balanced, practical prompts without excessive verification overhead.';
+
+  const highStakesNote = data.highStakes
+    ? 'This request involves a high-stakes domain (legal, medical, financial, or security). All four prompt variants must include a recommendation to seek professional review and must not give specific licensed advice.'
+    : '';
+
+  const imageNote = isImagePromptRequestText(data.topic)
+    ? [
+        'This is an image-generation request. All four prompt variants must be direct visual instructions ready to paste into an image tool — NOT research prompts.',
+        data.hasImageAttachmentClient
+          ? 'The user has attached a reference image. Prompts must instruct the receiving tool to use the attached reference and match it as closely as possible.'
+          : 'No reference image is attached. Prompts must describe the desired visual with high specificity.',
+        'For image prompts, REQUIRED visual dimensions to cover (use all that apply to the request):',
+        '  • Style/aesthetic (e.g. cinematic, fantasy, minimalist, vintage, product, professional, anime)',
+        '  • Lighting (e.g. direction, quality, mood — key light, golden hour, studio, dramatic shadows)',
+        '  • Camera/lens (e.g. 35mm, 85mm, f/1.8, shallow DOF, film grain, aspect ratio)',
+        '  • Color grade or palette (e.g. teal-and-orange, warm tones, monochrome, vibrant)',
+        '  • Subject detail (e.g. pose, expression, placement, eye contact, proportions)',
+        '  • Composition (e.g. rule of thirds, centered, widescreen, negative space)',
+        '  • Background/environment (e.g. blurred bokeh, clean studio, urban scene, natural)',
+        '  • Mood/atmosphere (e.g. cinematic drama, calm, energetic, mysterious)',
+        'optimizedPrompt for image requests must be 8-15 lines covering the visual dimensions above. Never leave it at 3-4 generic lines.',
+        'shortPrompt for image: 3-5 concise but specific visual instructions — style, lighting, subject, color, output.',
+        'advancedPrompt for image: includes all of the above plus pre-generation planning instructions for the AI (what to establish first before rendering).',
+        'trustPrompt for image: same visual specs plus explicit verification checklist (what to check in the output — no watermarks, natural anatomy, matching style, etc.).',
+      ].filter(Boolean).join('\n')
+    : 'This is a text-generation request. Do not include image-generation guidance.';
+
+  const instructions = [
+    'You are PromptPilot, an expert AI prompt engineer.',
+    'Your task: take the user\'s request and produce four copy-paste-ready prompt variants they can paste directly into an AI tool (ChatGPT, Claude, Gemini, etc.) and get a far better response than a plain question would.',
+    '',
+    '━━━ WHAT MAKES A GREAT AI PROMPT ━━━',
+    '',
+    '1. SPECIFIC ROLE — Make the role hyper-specific to the exact topic, not a generic category.',
+    '   Bad: "Act as an expert assistant."',
+    '   Good: "Act as an expert biology teacher who helps students prepare for exams by explaining concepts with analogies and memory tricks."',
+    '',
+    '2. CONCRETE TASK WITH NUMBERED DELIVERABLES — Tell the AI exactly what to produce.',
+    '   Bad: "Explain photosynthesis."',
+    '   Good: "Explain photosynthesis by covering: (1) the core process in one sentence, (2) a real-world analogy, (3) a memory trick for the exam, (4) two practice questions with answers."',
+    '',
+    '3. CLEAR OUTPUT STRUCTURE — Tell the AI exactly how to format the response.',
+    '   Specify sections, format (email, bullet list, numbered steps, table), length, and tone.',
+    '',
+    '4. RIGHT GUARDRAILS — What to avoid and what accuracy standard applies.',
+    '',
+    '━━━ FOUR PROMPT VARIANT RULES ━━━',
+    '',
+    'optimizedPrompt: The main best-quality prompt. Write it as a real expert would — dense with useful specifics, not generic instructions. Must include: (1) a hyper-specific role tailored to the exact topic, (2) a concrete task sentence, (3) 3-5 numbered deliverables that tell the AI exactly what to produce, (4) output format, (5) one key verification rule. Target length: 8-14 sentences or 150-300 words. This is what most users will copy — make it worth copying.',
+    '',
+    'shortPrompt: Minimal but complete. 2-4 sentences maximum. Specific role + the single most important task instruction. Still useful on its own — not just a vague fragment.',
+    '',
+    'advancedPrompt: The richest, most structured version. Same role and task as optimized, but adds: (a) 5-7 detailed numbered output sections with explicit success criteria, (b) explicit instruction to state assumptions before answering, (c) tradeoffs, risks, or edge cases to flag, (d) step-by-step verification tasks. Target length: 200-400 words. Best for complex or high-stakes requests.',
+    '',
+    'trustPrompt: Verification-first. Same core task, but adds explicit instructions to: separate facts from assumptions, never invent statistics/citations/policies, flag uncertain claims, and end with "what to verify before acting on this answer." Use bullet-point verification rules at the end.',
+    '',
+    '━━━ ANTI-HALLUCINATION (highest priority) ━━━',
+    'Never invent names, statistics, citations, prices, laws, medical claims, or private details not provided by the user.',
+    'If uncertain, label the uncertainty and explain how to verify it.',
+    '',
+    '━━━ TOOL-SPECIFIC SYNTAX ━━━',
+    'When the target tool is "claude": wrap context and constraints in XML blocks (<context>...</context>, <constraints>...</constraints>, <verification_rules>...</verification_rules>). Claude parses XML tags natively and gives better results with them.',
+    'When the target tool is "chatgpt": use Markdown section headers (## Role, ## Task, ## Deliverables, ## Format, ## Verification Rules). ChatGPT renders Markdown in its UI and handles header-structured prompts reliably.',
+    'When the target tool is "gemini": use plain outline format — "Cover these points:" followed by "- item" bullets and "Requirements:" followed by "  • rule" bullets. Gemini responds best to clear hierarchical outlines without special syntax.',
+    'For all other tools (any-ai, perplexity, grok, copilot, meta-ai): use natural paragraphs with numbered deliverables. No XML, no Markdown headers.',
+    '',
+    '━━━ FORMAT RULES ━━━',
+    'Prompts must read naturally — like instructions written by an expert who knows exactly what they want.',
+    'Do NOT include metadata labels inside the prompt text: no "User request:", "Goal:", "Audience:", "Context:", "Deliverable:", "Tone:", "Rules:".',
+    'Do NOT include internal-process phrases: "Silently identify", "Do not reveal hidden chain-of-thought", "Before finalizing".',
+    'For non-Claude tools: do NOT use XML or angle-bracket tags. For non-ChatGPT tools: do NOT use Markdown headers.',
+    'Fix user typos but preserve user-provided names, brand names, and quoted text.',
+    '',
+    imageNote,
+    modeGuidance,
+    toolGuidance,
+    highStakesNote,
+    data.intent ? `━━━ USER REQUEST INTENT ━━━\nClassified intent: "${data.intent}" | Ambiguity: "${data.ambiguity}".\nBegin each prompt variant with this execution directive (first sentence before the role): "${executionDirective(data.intent, data.ambiguity)}"` : '',
+    '',
+    'The whyItWorks, verificationPlan, and redFlags must be specific to the actual topic — not generic filler that could apply to any request.',
+    'Return only JSON matching the provided schema.',
+  ].filter(Boolean).join('\n');
+
+  const userPayload = {
+    topic: data.topic,
+    tool: data.tool,
+    searchMode: data.searchMode,
+    useCase: data.useCase,
+    intent: data.intent,
+    ambiguity: data.ambiguity,
+    audience: data.audience,
+    context: data.context || undefined,
+    outputFormat: data.outputFormat,
+    tone: data.tone,
+    constraints: data.hasUserConstraints ? data.constraints : undefined,
+    examples: data.examples || undefined,
+    avoid: data.hasUserAvoid ? data.avoid : undefined,
+  };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OPENAI_TIMEOUT_MS);
+
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const response = await client.responses.create(
+        {
+          model: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
+          max_output_tokens: 3200,
+          instructions,
+          input: [
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'input_text',
+                  text: `Create a structured prompt package from this request:\n${JSON.stringify(userPayload, null, 2)}`,
+                },
+              ],
+            },
+          ],
+          text: {
+            format: {
+              type: 'json_schema',
+              name: 'promptpilot_generation',
+              strict: true,
+              schema: responseSchema,
+            },
+          },
+        },
+        { signal: controller.signal }
+      );
+      clearTimeout(timer);
+      const { result } = ensurePromptPackageQuality(JSON.parse(parseOutputText(response)), data);
+      return result;
+    } catch (err) {
+      lastError = err;
+      if (err.name === 'AbortError' || err.code === 'ERR_CANCELED') break;
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+  }
+  clearTimeout(timer);
+  throw lastError;
 }
 
-app.post('/api/signups', async (req, res) => {
+app.get('/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    aiBackend: client ? 'openai-connected' : 'local-fallback',
+    model: client ? (process.env.OPENAI_MODEL || 'gpt-4.1-mini') : 'none',
+  });
+});
+
+// ── Real auth endpoints ──────────────────────────────────────────
+
+app.post('/api/auth/register', signupLimiter, async (req, res) => {
+  const email = cleanEmail(req.body?.email);
+  const name = cleanText(req.body?.name, 80);
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const termsAccepted = Boolean(req.body?.termsAccepted);
+  const marketingOptIn = Boolean(req.body?.marketingOptIn);
+
+  if (!isValidEmail(email)) return res.status(400).json({ error: 'Enter a valid email.' });
+  if (!name || name.length < 2) return res.status(400).json({ error: 'Enter your name.' });
+  if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  if (!termsAccepted) return res.status(400).json({ error: 'You must agree to the Terms and Privacy Policy.' });
+
+  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+  if (existing) return res.status(409).json({ error: 'An account with this email already exists. Try signing in.' });
+
+  const passwordHash = await bcrypt.hash(password, 12);
+  const createdAt = new Date().toISOString();
+  const result = db.prepare(
+    'INSERT INTO users (email, name, password_hash, terms_accepted, marketing_opt_in, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(email, name, passwordHash, termsAccepted ? 1 : 0, marketingOptIn ? 1 : 0, createdAt);
+
+  const token = jwt.sign({ userId: result.lastInsertRowid, email, name }, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+  res.json({ ok: true, token, user: { email, name, marketingOptIn } });
+});
+
+app.post('/api/auth/login', signupLimiter, async (req, res) => {
+  const email = cleanEmail(req.body?.email);
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!isValidEmail(email)) return res.status(400).json({ error: 'Enter a valid email.' });
+  if (!password) return res.status(400).json({ error: 'Enter your password.' });
+
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+  if (!user) return res.status(401).json({ error: 'No account found with this email. Try creating one.' });
+
+  const match = await bcrypt.compare(password, user.password_hash);
+  if (!match) return res.status(401).json({ error: 'Incorrect password.' });
+
+  const token = jwt.sign({ userId: user.id, email: user.email, name: user.name }, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+  res.json({ ok: true, token, user: { email: user.email, name: user.name, marketingOptIn: Boolean(user.marketing_opt_in) } });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const auth = req.headers.authorization;
+  if (!auth || !auth.startsWith('Bearer ')) return res.status(401).json({ error: 'No token.' });
+  try {
+    const payload = jwt.verify(auth.slice(7), JWT_SECRET);
+    const user = db.prepare('SELECT email, name, marketing_opt_in FROM users WHERE id = ?').get(payload.userId);
+    if (!user) return res.status(401).json({ error: 'User not found.' });
+    res.json({ email: user.email, name: user.name, marketingOptIn: Boolean(user.marketing_opt_in) });
+  } catch {
+    res.status(401).json({ error: 'Session expired. Please sign in again.' });
+  }
+});
+
+app.post('/api/auth/forgot-password', signupLimiter, async (req, res) => {
+  const email = cleanEmail(req.body?.email);
+  if (!isValidEmail(email)) return res.status(400).json({ error: 'Enter a valid email.' });
+
+  const user = db.prepare('SELECT id, name FROM users WHERE email = ?').get(email);
+  // Always return ok — don't reveal whether email exists
+  if (!user) return res.json({ ok: true });
+
+  const token = require('crypto').randomBytes(32).toString('hex');
+  const expires = new Date(Date.now() + 60 * 60 * 1000).toISOString(); // 1 hour
+  db.prepare('UPDATE users SET reset_token = ?, reset_token_expires = ? WHERE id = ?').run(token, expires, user.id);
+
+  const appUrl = process.env.APP_URL || `http://localhost:${process.env.PORT || 5173}`;
+  const resetLink = `${appUrl}/reset-password.html?token=${token}`;
+
+  try {
+    await mailer.sendMail({
+      from: `"PromptPilot" <${process.env.EMAIL_FROM}>`,
+      to: email,
+      subject: 'Reset your PromptPilot password',
+      html: `
+        <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px">
+          <h2 style="margin:0 0 8px">Reset your password</h2>
+          <p style="color:#555">Hi ${user.name}, we got a request to reset your PromptPilot password.</p>
+          <a href="${resetLink}" style="display:inline-block;margin:20px 0;padding:12px 24px;background:#4355ff;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Reset password</a>
+          <p style="color:#888;font-size:13px">This link expires in 1 hour. If you didn't request this, just ignore this email.</p>
+        </div>
+      `,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Reset email error:', err.message);
+    res.status(500).json({ error: 'Could not send reset email. Please try again.' });
+  }
+});
+
+app.post('/api/auth/reset-password', signupLimiter, async (req, res) => {
+  const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+  if (!token) return res.status(400).json({ error: 'Invalid reset link.' });
+  if (password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+
+  const user = db.prepare('SELECT id, email, name, reset_token_expires FROM users WHERE reset_token = ?').get(token);
+  if (!user) return res.status(400).json({ error: 'Reset link is invalid or already used.' });
+  if (new Date(user.reset_token_expires) < new Date()) return res.status(400).json({ error: 'Reset link has expired. Please request a new one.' });
+
+  const passwordHash = await bcrypt.hash(password, 12);
+  db.prepare('UPDATE users SET password_hash = ?, reset_token = NULL, reset_token_expires = NULL WHERE id = ?').run(passwordHash, user.id);
+
+  const jwtToken = jwt.sign({ userId: user.id, email: user.email, name: user.name }, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+  res.json({ ok: true, token: jwtToken, user: { email: user.email, name: user.name } });
+});
+
+// ── Owner auto-login — secret URL token ─────────────────────────
+// Usage: visit /?k=<OWNER_SECRET> on mobile to sign in instantly.
+// Set OWNER_SECRET and OWNER_EMAIL in .env. Never expose the secret publicly.
+const ownerLimiter = makeRateLimiter(60 * 1000, 5); // 5 attempts/min per IP
+
+app.get('/api/auth/owner', ownerLimiter, (req, res) => {
+  const k = typeof req.query.k === 'string' ? req.query.k.trim() : '';
+  if (!OWNER_SECRET || k.length < 16 || k !== OWNER_SECRET) {
+    // Generic error — don't reveal whether the endpoint exists
+    return res.status(401).json({ error: 'Unauthorized.' });
+  }
+  const user = OWNER_EMAIL
+    ? db.prepare('SELECT id, email, name FROM users WHERE email = ?').get(OWNER_EMAIL)
+    : null;
+  const userId = user?.id || 0;
+  const email  = user?.email || OWNER_EMAIL || 'owner@promptpilot';
+  const name   = user?.name  || 'Owner';
+  const token  = jwt.sign({ userId, email, name, isOwner: true }, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+  res.json({ ok: true, token, user: { email, name, marketingOptIn: false } });
+});
+
+// ── Legacy signup collector (kept for non-auth submissions) ──────
+app.post('/api/signups', signupLimiter, async (req, res) => {
   const email = cleanEmail(req.body?.email);
   const name = cleanText(req.body?.name, 80);
   const source = cleanText(req.body?.source || 'app', 40);
@@ -1014,42 +1964,147 @@ app.post('/api/signups', async (req, res) => {
   }
 });
 
-app.post('/api/generate', async (req, res) => {
+app.post('/api/feedback', signupLimiter, async (req, res) => {
+  const message = cleanText(req.body?.feedback || req.body?.message, 2000);
+  const source = cleanText(req.body?.source || 'app', 40);
+  const email = cleanEmail(req.body?.email || '');
+  if (!message) {
+    return res.status(400).json({ error: 'Feedback message is required.' });
+  }
+  const record = {
+    message,
+    source,
+    email: email || undefined,
+    createdAt: new Date().toISOString(),
+    userAgent: cleanText(req.get('user-agent'), 240),
+  };
+  try {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.appendFile(FEEDBACK_FILE, `${JSON.stringify(record)}\n`, 'utf8');
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Failed to save feedback:', error);
+    res.status(500).json({ error: 'Could not save feedback.' });
+  }
+});
+
+app.post('/api/generate', generateLimiter, async (req, res) => {
   const validation = validateRequest(req.body || {});
   if (validation.error) {
     return res.status(400).json({ error: validation.error });
   }
 
   const { data } = validation;
+  const skillLevel = cleanText(req.body?.skillLevel, 20) || 'normal';
+  const truncationWarning = data.topicTruncated
+    ? 'Your request was over 1200 characters and was trimmed. Consider splitting it into smaller parts for best results.'
+    : null;
 
   if (!client) {
-    return res.json(fallbackGenerate(data));
+    const fallback = fallbackGenerate(data);
+    logPrompt(data.topic, fallback, data.tool, skillLevel);
+    return res.json(truncationWarning ? { ...fallback, warning: truncationWarning } : fallback);
   }
 
   try {
     const generated = await generateWithOpenAI(data);
     const wordingIssues = promptPackageIssues(generated, data);
     if (wordingIssues.length) {
+      const fallback = fallbackGenerate(data);
+      logPrompt(data.topic, fallback, data.tool, skillLevel);
       return res.json({
-        ...fallbackGenerate(data),
-        warning: 'OpenAI output did not pass PromptPilot wording checks, so a safer local prompt was returned.',
+        ...fallback,
+        warning: truncationWarning || 'OpenAI output did not pass PromptPilot quality checks, so a local prompt was returned.',
       });
     }
-    res.json({
+    logPrompt(data.topic, generated, data.tool, skillLevel);
+    return res.json({
       ...generated,
       provenance: 'openai',
+      ...(truncationWarning ? { warning: truncationWarning } : {}),
     });
   } catch (error) {
     console.error('OpenAI generation failed:', error);
     const fallback = fallbackGenerate(data);
-    res.status(502).json({
+    logPrompt(data.topic, fallback, data.tool, skillLevel);
+    return res.status(502).json({
       ...fallback,
-      warning: 'OpenAI generation failed, so PromptPilot returned a local fallback prompt.',
+      warning: truncationWarning || 'OpenAI generation failed. A local prompt was returned instead.',
     });
   }
 });
 
+app.post('/api/diagnose', generateLimiter, (req, res) => {
+  const originalRequest = cleanText(req.body?.originalRequest, 1200);
+  const badResponse = cleanText(req.body?.badResponse, 2000);
+
+  if (!originalRequest) return res.status(400).json({ error: 'Provide your original request.' });
+  if (!badResponse) return res.status(400).json({ error: 'Paste the AI response that did not work.' });
+
+  const problems = [];
+  const t = originalRequest.toLowerCase();
+  const words = originalRequest.trim().split(/\s+/).length;
+
+  if (words < 8) problems.push(`Too brief — only ${words} words left the AI guessing. Aim for at least 15 words.`);
+  if (!/\b(i am a|i'm a|act as|as a|you are|i work|i'm an|i am an|my role)\b/i.test(t)) problems.push('No role or expert context was given — the AI defaulted to a generic response instead of a targeted one.');
+  if (!/\b(list|bullet|table|step|format|email|script|summary|checklist|plan|report|essay|outline)\b/i.test(t)) problems.push('No output format was specified. The AI chose how to respond on its own.');
+  if (!/\b(for|because|i need|i want|goal|audience|purpose|so that|i'm trying)\b/i.test(t)) problems.push('No goal or target audience was stated — the AI could not tailor the depth or tone.');
+  if (!/\b(avoid|don't|do not|without|must|should|only|focus|specific|limit|max|tone)\b/i.test(t)) problems.push('No constraints were set. Without guardrails, AI defaults to broad, generic answers.');
+
+  const responseWords = badResponse.trim().split(/\s+/).length;
+  if (responseWords < 30) problems.push('The AI gave a very short response — it needed more context to answer fully.');
+  if (/^(certainly|of course|sure|here is|here are|i can help|i'd be happy)/i.test(badResponse.trim())) problems.push('Response starts with filler phrases — a sign the prompt lacked clear direction.');
+
+  if (!problems.length) problems.push('The prompt structure seems reasonable. Try switching to Deep mode or a different AI tool for this request.');
+
+  const validation = validateRequest({ topic: originalRequest, tool: req.body?.tool || 'any-ai', searchMode: 'precision' });
+  let improvedPrompt = '';
+  if (!validation.error) improvedPrompt = fallbackGenerate(validation.data).optimizedPrompt;
+
+  res.json({ problems, improvedPrompt });
+});
+
+app.post('/api/rate', (req, res) => {
+  const id = parseInt(req.body?.id || 0, 10);
+  const rating = cleanText(req.body?.rating, 20);
+  if (!id || !['good', 'bad'].includes(rating)) return res.status(400).json({ error: 'Invalid rating.' });
+  try {
+    db.prepare('UPDATE prompt_logs SET rating = ? WHERE id = ?').run(rating, id);
+    res.json({ ok: true });
+  } catch {
+    res.status(500).json({ error: 'Could not save rating.' });
+  }
+});
+
+app.post('/api/adapt', generateLimiter, (req, res) => {
+  const validation = validateRequest({
+    topic: req.body?.topic,
+    tool: req.body?.tool,
+    searchMode: req.body?.searchMode || 'normal',
+  });
+  if (validation.error) return res.status(400).json({ error: validation.error });
+  const result = fallbackGenerate(validation.data);
+  return res.json({ optimizedPrompt: result.optimizedPrompt });
+});
+
+app.post('/api/translate', generateLimiter, (req, res) => {
+  const prompt = cleanText(req.body?.prompt, 2000);
+  const toTool = cleanText(req.body?.toTool, 40).toLowerCase();
+  if (!prompt) return res.status(400).json({ error: 'Paste a prompt to translate.' });
+  if (!AI_TOOLS[toTool]) return res.status(400).json({ error: 'Choose a supported target tool.' });
+  const validation = validateRequest({ topic: prompt, tool: toTool, searchMode: req.body?.searchMode || 'normal' });
+  if (validation.error) return res.status(400).json({ error: validation.error });
+  const result = fallbackGenerate(validation.data);
+  return res.json({ translatedPrompt: result.optimizedPrompt, tool: toTool });
+});
+
+// ── Global error handler — never leak stack traces to clients ────
+app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
+  console.error('[server error]', err.message);
+  res.status(500).json({ error: 'Something went wrong. Please try again.' });
+});
+
 const PORT = process.env.PORT || 5173;
-app.listen(PORT, () => {
-  console.log(`PromptPilot mobile MVP running on http://localhost:${PORT}`);
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`PromptPilot running on http://localhost:${PORT}`);
 });

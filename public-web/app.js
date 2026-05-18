@@ -11,18 +11,48 @@ const aiTools = [
   ['copilot', 'Copilot'],
 ];
 
+const aiToolUrls = {
+  chatgpt:    'https://chatgpt.com/',
+  claude:     'https://claude.ai/new',
+  gemini:     'https://gemini.google.com/app',
+  grok:       'https://grok.com/',
+  perplexity: 'https://www.perplexity.ai/',
+  copilot:    'https://copilot.microsoft.com/',
+  'meta-ai':  'https://www.meta.ai/',
+};
+
+const aiToolPrefill = {
+  perplexity: (text) => `https://www.perplexity.ai/?q=${encodeURIComponent(text.slice(0, 1800))}`,
+};
+
 const searchModes = [
-  ['normal', 'Fast', 'Minimal friction for everyday requests.'],
+  ['normal', 'Normal', 'Minimal friction for everyday requests.'],
   ['precision', 'Precision', 'Adds structure, assumptions, and quality checks.'],
-  ['deep', 'Deep Search', 'Adds verification, uncertainty, and source discipline.'],
+  ['deep', 'Deep', 'Adds verification, uncertainty, and source discipline.'],
 ];
 
-const examples = [
-  'I am a student. Teach me supply and demand with examples I can remember.',
-  'I am a content creator. Turn my idea about morning routines into a YouTube Shorts script.',
-  'I run a small business. Create a customer win-back message that sounds human.',
-  'I need to verify a vendor claim. Make a checklist that separates facts from assumptions.',
-];
+const examplesByCategory = {
+  student: [
+    'I am a student. Teach me supply and demand with examples I can remember for my exam.',
+    'Summarize the main causes of World War I so I can write a clear, focused essay.',
+    'I have a math exam on quadratic equations. Give me a step-by-step solving method with examples.',
+  ],
+  creator: [
+    'I am a content creator. Turn my morning routine idea into a YouTube Shorts script with a hook.',
+    'Write a TikTok script about budgeting for beginners — 45 seconds, conversational, with a CTA.',
+    'Create an Instagram caption for a photo of my workspace — motivating but authentic.',
+  ],
+  business: [
+    'I run a small business. Create a customer win-back message that sounds human, not templated.',
+    'I need to verify a vendor claim. Make a checklist that separates facts from assumptions.',
+    'Draft a polite but firm reply to a client asking for a discount we cannot offer.',
+  ],
+  dev: [
+    'Explain the difference between async/await and Promises in JavaScript with real examples.',
+    'Write a Python function that reads a CSV file and filters rows where a column exceeds a threshold.',
+    'Review my REST API design for user authentication and suggest security improvements.',
+  ],
+};
 
 const promptTemplates = [
   {
@@ -104,23 +134,106 @@ const demoFlow = [
   ['Better AI answer', 'good', promptComparison.ppAnswer],
 ];
 
+const landingComparisons = [
+  {
+    before: 'help me write a blog post',
+    after: 'Act as an expert content writer who creates engaging long-form articles.\nWrite a 600-word blog post on [topic] for a general audience.\nCover: (1) a compelling hook that states the main benefit, (2) 3 sections with clear subheadings, (3) a real-world example, (4) a clear CTA.\nTone: conversational but authoritative. No jargon. No invented statistics.',
+  },
+  {
+    before: 'make a marketing plan for my business',
+    after: 'Act as an expert marketing strategist for small businesses.\nCreate a 30-day launch plan for [product/business]. Cover:\n(1) Target audience and core message, (2) Top 3 budget-light channels, (3) Week-by-week schedule, (4) 3 metrics to measure success.\nState all assumptions. Flag anything that needs market research before acting.',
+  },
+  {
+    before: 'explain machine learning to me',
+    after: 'Act as an expert computer science teacher who makes complex topics approachable.\nExplain machine learning to a complete beginner:\n(1) One plain-English definition, (2) A real-world analogy they already know, (3) Three everyday examples, (4) What it does better than traditional code.\nEnd with one test question I can use to check my own understanding.',
+  },
+];
+
 const sessionKey = 'promptpilot.web.session';
 const settingsStorageKey = 'promptpilot.web.settings';
 const chatHistoryStorageKey = 'promptpilot.web.chatHistory';
+const streakKey = 'promptpilot.streak';
 
-const socialLinks = {
-  docs: '/docs.html',
-  instagram: 'https://instagram.com/promptpilotapp',
-  twitter: 'https://x.com/promptpilotapp',
-};
+function scoreRoughPrompt(text) {
+  if (!text || text.trim().split(/\s+/).length < 2) return { score: 0, tier: 'empty', tip: null };
+  const t = text.toLowerCase();
+  const words = text.trim().split(/\s+/).length;
+  let score = 0;
+  const missing = [];
+
+  if (words >= 25) score += 20;
+  else if (words >= 15) score += 14;
+  else if (words >= 8) score += 8;
+  else { score += 3; missing.push('Add more detail — describe what you need specifically'); }
+
+  if (/\b(i am a|i'm a|act as|as a|you are|i work|i'm an|i am an|my role|as your|for my)\b/i.test(t)) score += 20;
+  else missing.push('Add your context: "I am a student / developer / creator…"');
+
+  if (/\b(list|bullet|table|step.by.step|numbered|email|script|summary|checklist|plan|report|essay|outline|paragraph|format)\b/i.test(t)) score += 20;
+  else missing.push('Specify the output: list, email, step-by-step, table…');
+
+  if (/\b(because|for|to help|i need|i want|so that|goal|purpose|in order to|i'm trying|help me|audience)\b/i.test(t)) score += 20;
+  else missing.push('Add your goal: "I need this to…" or "This is for…"');
+
+  if (/\b(avoid|don't|do not|without|must|should|keep it|under|no more than|only|focus on|exclude|limit|max|tone)\b/i.test(t)) score += 20;
+  else missing.push('Add a constraint: what to avoid, tone, length, or requirements');
+
+  const tier = score >= 75 ? 'strong' : score >= 45 ? 'good' : score >= 20 ? 'weak' : 'start';
+  return { score, tier, tip: missing[0] || null };
+}
+
+function analyzePromptPatterns(chatHistory) {
+  if (chatHistory.length < 3) return null;
+  const topChats = chatHistory
+    .filter(c => {
+      const score = c.turns[c.turns.length - 1]?.result?.qualityScore || 0;
+      return score >= 50 || c.rating === 'good';
+    })
+    .slice(0, 20);
+  if (topChats.length < 2) return null;
+  const scores = topChats.map(c => c.turns[c.turns.length - 1]?.result?.qualityScore || 0).filter(s => s > 0);
+  const avgQuality = scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : 0;
+  const toolCounts = {};
+  topChats.forEach(c => {
+    const tool = c.turns[0]?.tool || 'any-ai';
+    toolCounts[tool] = (toolCounts[tool] || 0) + 1;
+  });
+  const topToolEntry = Object.entries(toolCounts).sort((a, b) => b[1] - a[1])[0];
+  const topToolLabel = topToolEntry ? (aiTools.find(([v]) => v === topToolEntry[0]) || ['', 'Any AI'])[1] : null;
+  const allTopics = topChats.map(c => c.turns[0]?.request || '').join(' ');
+  const hasRoles = /\b(i am a|i'm a|act as|as a)\b/i.test(allTopics);
+  const avgWords = Math.round(topChats.reduce((sum, c) => {
+    return sum + (c.turns[0]?.request || '').trim().split(/\s+/).filter(Boolean).length;
+  }, 0) / topChats.length);
+  const half = Math.floor(chatHistory.length / 2);
+  const older = chatHistory.slice(half);
+  const newer = chatHistory.slice(0, half);
+  const olderAvg = older.length ? Math.round(older.reduce((s, c) => s + (c.turns[c.turns.length - 1]?.result?.qualityScore || 0), 0) / older.length) : 0;
+  const newerAvg = newer.length ? Math.round(newer.reduce((s, c) => s + (c.turns[c.turns.length - 1]?.result?.qualityScore || 0), 0) / newer.length) : 0;
+  const improving = newerAvg > olderAvg + 5;
+  return { avgQuality, topToolLabel, hasRoles, avgWords, improving, count: topChats.length };
+}
+
+function loadStreak() {
+  try { return JSON.parse(localStorage.getItem(streakKey) || '{"count":0,"lastDate":""}'); }
+  catch { return { count: 0, lastDate: '' }; }
+}
+
+function bumpStreak() {
+  const today = new Date().toISOString().slice(0, 10);
+  const s = loadStreak();
+  if (s.lastDate === today) return s;
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const count = s.lastDate === yesterday ? s.count + 1 : 1;
+  const updated = { count, lastDate: today };
+  try { localStorage.setItem(streakKey, JSON.stringify(updated)); } catch {}
+  return updated;
+}
 
 const defaultForm = {
   tool: 'any-ai',
   searchMode: 'normal',
   topic: '',
-  audience: '',
-  outputFormat: '',
-  context: '',
   avoid: 'Avoid fake citations, unsupported claims, unnecessary jargon, overly long responses, and generic filler.',
 };
 
@@ -143,6 +256,7 @@ function fileMetadata(file) {
     type: file.type || 'file',
     size: formatFileSize(file.size),
     text: '',
+    binary: false,
   };
 }
 
@@ -151,7 +265,7 @@ function readAttachment(file) {
     const attachment = fileMetadata(file);
 
     if (!canReadFileText(file)) {
-      resolve(attachment);
+      resolve({ ...attachment, binary: true });
       return;
     }
 
@@ -164,12 +278,17 @@ function readAttachment(file) {
 
 function attachmentContext(attachments) {
   if (!attachments.length) return '';
-  const fileList = attachments.map((file) => `${file.name} (${file.type}, ${file.size})`).join('; ');
-  const snippets = attachments
-    .filter((file) => file.text)
-    .map((file) => `Readable excerpt from ${file.name}: ${file.text}`)
-    .join('\n\n');
-  return [`Attached files for context: ${fileList}.`, snippets].filter(Boolean).join('\n\n');
+  const textFiles = attachments.filter((f) => !f.binary && f.text);
+  const binaryFiles = attachments.filter((f) => f.binary);
+  const parts = [];
+  if (textFiles.length) {
+    const snippets = textFiles.map((f) => `--- ${f.name} ---\n${f.text}`).join('\n\n');
+    parts.push(`Attached file content:\n\n${snippets}`);
+  }
+  if (binaryFiles.length) {
+    parts.push(`Binary files attached (name only, content not readable): ${binaryFiles.map((f) => f.name).join(', ')}`);
+  }
+  return parts.join('\n\n');
 }
 
 function nameFromEmail(email) {
@@ -252,7 +371,7 @@ const settingOptions = {
 };
 
 const languageCodes = {
-  auto: 'en',
+  auto: 'en-US',
   en: 'en-US',
   es: 'es-ES',
   hi: 'hi-IN',
@@ -304,16 +423,6 @@ function settingsPromptContext(settings) {
   if (settings.safetyLevel === 'strict') lines.push('Use strict safety and verification rules for risky, factual, legal, medical, financial, security, or technical claims.');
   return lines.join('\n');
 }
-
-const helpItems = [
-  ['Help center', 'Browse setup guides and PromptPilot basics.'],
-  ['Release notes', 'See new prompt, web, and mobile changes.'],
-  ['Download apps', 'Install PromptPilot on iOS, Android, and desktop.'],
-  ['Keyboard shortcuts', 'View faster ways to use the composer.'],
-  ['Terms of Service', 'Read account and acceptable-use terms.'],
-  ['Privacy Policy', 'Understand saved chats, files, and email preferences.'],
-  ['Report a bug', 'Send app issues to the PromptPilot team.'],
-];
 
 function SettingRow(row, settings, updateSetting) {
   const currentValue = row.value !== undefined ? row.value : settings[row.key];
@@ -367,16 +476,15 @@ function settingRows(activeTab, settings, session, handlers) {
       { key: 'productTips', label: 'Product tips', note: 'Choose how often PromptPilot should teach better prompting.', type: 'select', options: settingOptions.productTips },
     ],
     personalization: [
-      { key: 'rememberTool', label: 'Remember my AI tool', note: 'Keeps your selected AI assistant as the default.', type: 'toggle' },
-      { key: 'defaultTool', label: 'Default AI tool', note: 'Used in new prompt chats.', type: 'select', options: settingOptions.defaultTool },
+      { key: 'rememberTool', label: 'Remember my AI tool', note: 'Keeps your last-used AI assistant as the default next time.', type: 'toggle' },
       { key: 'writingMemory', label: 'Writing style memory', note: 'Guides PromptPilot in the background.', type: 'select', options: settingOptions.writingMemory },
       { key: 'audienceDetection', label: 'Default audience detection', note: 'Optional hint when your request is very short.', type: 'select', options: settingOptions.audienceDetection },
     ],
     apps: [
       { key: 'startupView', label: 'Startup view', note: 'Jump to this section when selected.', type: 'select', options: settingOptions.startupView },
-      { key: 'iosApp', label: 'iOS app', type: 'readonly', value: 'Ready' },
-      { key: 'androidApp', label: 'Android app', type: 'readonly', value: 'Ready' },
-      { key: 'browserApp', label: 'Browser app', type: 'readonly', value: 'Connected' },
+      { key: 'iosApp', label: 'iOS app', note: 'Native app for iPhone and iPad.', type: 'readonly', value: 'Coming soon' },
+      { key: 'androidApp', label: 'Android app', note: 'Native app for Android devices.', type: 'readonly', value: 'Coming soon' },
+      { key: 'browserApp', label: 'Web app', note: 'Full desktop studio available now.', type: 'readonly', value: 'Available at /web' },
     ],
     data: [
       { key: 'chatHistory', label: 'Chat history', note: 'Save generated prompts on this device.', type: 'toggle' },
@@ -387,8 +495,6 @@ function settingRows(activeTab, settings, session, handlers) {
     security: [
       { key: 'sensitiveDataGuard', label: 'Sensitive-data guard', note: 'Adds privacy guardrails to generated prompts.', type: 'toggle' },
       { key: 'safetyLevel', label: 'Safety level', note: 'Strict adds stronger verification language.', type: 'select', options: settingOptions.safetyLevel },
-      { key: 'password', label: 'Password', type: 'readonly', value: session?.demo ? 'Guest mode' : 'Enabled' },
-      { key: 'sessions', label: 'Sessions', type: 'readonly', value: 'This device' },
     ],
     account: [
       { key: 'displayName', label: 'Display name', note: 'Shown in your profile menu.', type: 'text', value: session?.name || '', onChange: handlers.updateProfileName, maxLength: 48 },
@@ -414,12 +520,80 @@ function SettingsPage(activeSettingsTab, setActiveSettingsTab, settings, updateS
   );
 }
 
-function HelpPage(onBack) {
+function HelpPage({ onBack }) {
+  const [bugReportOpen, setBugReportOpen] = React.useState(false);
+  const [bugText, setBugText] = React.useState('');
+  const [bugStatus, setBugStatus] = React.useState('');
+  const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
+
+  async function submitBugReport() {
+    const text = bugText.trim();
+    if (!text) return;
+    try {
+      await fetch('/api/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ feedback: text, source: 'web', createdAt: new Date().toISOString() }),
+      });
+      setBugStatus('Thanks! Your report was sent.');
+      setBugText('');
+      setTimeout(() => { setBugReportOpen(false); setBugStatus(''); }, 2000);
+    } catch {
+      setBugStatus('Could not send report. Try again.');
+    }
+  }
+
+  function handleHelpRow(title) {
+    if (title === 'Help center') { window.open('/docs.html', '_blank', 'noreferrer'); return; }
+    if (title === 'Release notes') { window.open('/docs.html#changelog', '_blank', 'noreferrer'); return; }
+    if (title === 'Download apps') { setBugStatus('iOS and Android apps are coming soon. PromptPilot is available now on web at /web.'); return; }
+    if (title === 'Keyboard shortcuts') { setShortcutsOpen(true); return; }
+    if (title === 'Terms of Service') { window.open('/terms.html', '_blank', 'noreferrer'); return; }
+    if (title === 'Privacy Policy') { window.open('/privacy.html', '_blank', 'noreferrer'); return; }
+    if (title === 'Report a bug') { setBugReportOpen(true); return; }
+    if (title === 'Chat support') { setBugStatus('Live chat support is coming soon. In the meantime, use "Report a bug" to reach the team.'); return; }
+  }
+
+  const helpItems = [
+    ['Help center', 'Browse setup guides and PromptPilot basics.'],
+    ['Chat support', 'Talk to the team — coming soon.'],
+    ['Release notes', 'See new prompt, web, and mobile changes.'],
+    ['Download apps', 'iOS and Android apps — coming soon.'],
+    ['Keyboard shortcuts', 'View faster ways to use the composer.'],
+    ['Terms of Service', 'Read account and acceptable-use terms.'],
+    ['Privacy Policy', 'Understand saved chats, files, and email preferences.'],
+    ['Report a bug', 'Send app issues to the PromptPilot team.'],
+  ];
+
   return e(
     'section',
     { className: 'app-page help-page' },
     e('div', { className: 'app-page-top' }, e('button', { type: 'button', className: 'page-close', onClick: onBack, 'aria-label': 'Back' }, '×'), e('div', null, e('h1', null, 'Help'), e('p', null, 'Support, docs, policies, and app resources.'))),
-    e('div', { className: 'help-list' }, helpItems.map(([title, detail]) => e('button', { key: title, type: 'button', className: 'help-row' }, e('span', null, title), e('small', null, detail))))
+    e('div', { className: 'help-list' }, helpItems.map(([title, detail]) => e('button', { key: title, type: 'button', className: 'help-row', onClick: () => handleHelpRow(title) }, e('span', null, title), e('small', null, detail)))),
+    bugStatus && !bugReportOpen ? e('p', { className: 'notice' }, bugStatus) : null,
+    bugReportOpen
+      ? e(
+          'div',
+          { className: 'bug-report-form' },
+          e('h3', null, 'Report a bug'),
+          e('textarea', { value: bugText, onChange: (ev) => setBugText(ev.target.value), placeholder: 'Describe the bug or issue you encountered…', rows: 4 }),
+          bugStatus ? e('p', { className: 'notice' }, bugStatus) : null,
+          e('div', { className: 'card-actions' }, e('button', { type: 'button', className: 'apply-button', onClick: submitBugReport }, 'Send report'), e('button', { type: 'button', className: 'ask-button', onClick: () => { setBugReportOpen(false); setBugStatus(''); } }, 'Cancel'))
+        )
+      : null,
+    shortcutsOpen
+      ? e(
+          'div',
+          { className: 'shortcuts-modal' },
+          e('h3', null, 'Keyboard shortcuts'),
+          e('ul', { className: 'list' },
+            e('li', null, 'Esc — close panels and menus'),
+            e('li', null, '⌘ + Enter — generate prompt'),
+            e('li', null, '⌘ + K — copy current prompt')
+          ),
+          e('button', { type: 'button', className: 'ask-button', onClick: () => setShortcutsOpen(false) }, 'Close')
+        )
+      : null
   );
 }
 
@@ -449,21 +623,15 @@ function Icon(name) {
     );
   }
 
-  if (name === 'instagram') {
+  if (name === 'share') {
     return e(
       'svg',
       lineIcon,
-      e('rect', { x: 3, y: 3, width: 18, height: 18, rx: 5 }),
-      e('circle', { cx: 12, cy: 12, r: 4 }),
-      e('circle', { cx: 17.5, cy: 6.5, r: 1.1, fill: 'currentColor', stroke: 'none' })
-    );
-  }
-
-  if (name === 'x') {
-    return e(
-      'svg',
-      { viewBox: '0 0 24 24', width: '18', height: '18', fill: 'currentColor', 'aria-hidden': 'true', focusable: 'false' },
-      e('path', { d: 'M18.24 2h3.24l-7.07 8.08L22.73 22h-6.52l-5.1-6.67L5.27 22H2.03l7.56-8.64L1.61 2h6.68l4.6 6.08L18.24 2Zm-1.14 17.9h1.79L7.3 3.99H5.38L17.1 19.9Z' })
+      e('circle', { cx: 18, cy: 5, r: 3 }),
+      e('circle', { cx: 6, cy: 12, r: 3 }),
+      e('circle', { cx: 18, cy: 19, r: 3 }),
+      e('line', { x1: 8.59, y1: 13.51, x2: 15.42, y2: 17.49 }),
+      e('line', { x1: 15.41, y1: 6.51, x2: 8.59, y2: 10.49 })
     );
   }
 
@@ -511,9 +679,7 @@ function TemplateCard(template, applyTemplate) {
       e(
         'div',
         { className: 'template-rail' },
-        e('span', { className: 'template-spark' }, 'PP'),
-        e('small', null, `${template.score}%`),
-        e('em', null, 'ready')
+        e('span', { className: 'template-spark' }, 'PP')
       ),
       e(
         'div',
@@ -526,11 +692,64 @@ function TemplateCard(template, applyTemplate) {
         e(
           'div',
           { className: 'card-actions' },
-          e('button', { type: 'button', className: 'round-action', title: 'Hide template' }, 'x'),
-          e('button', { type: 'button', className: 'round-action', title: 'Like template' }, '♡'),
-          e('button', { type: 'button', className: 'ask-button', onClick: () => applyTemplate(template) }, 'Preview'),
-          e('button', { type: 'button', className: 'apply-button', onClick: () => applyTemplate(template) }, 'Use Prompt')
+          e('button', { type: 'button', className: 'apply-button', onClick: () => applyTemplate(template) }, 'Use this template')
         )
+      ),
+      e(
+        'div',
+        { className: 'readiness-tube' },
+        e('div', { className: 'readiness-vessel' },
+          e('div', {
+            className: 'readiness-liquid',
+            style: { '--fill-pct': `${template.score}%` }
+          }),
+          e('span', { className: 'readiness-bubble' })
+        ),
+        e('span', { className: 'readiness-pct' }, `${template.score}%`)
+      )
+    )
+  );
+}
+
+function StarCascade() {
+  return e('div', { className: 'star-cascade', 'aria-hidden': 'true' },
+    e('div', { className: 'star-zone sz-1' }),
+    e('div', { className: 'star-zone sz-3' }),
+    e('div', { className: 'star-zone sz-5' })
+  );
+}
+
+function ComparisonWidget() {
+  const [idx, setIdx] = React.useState(0);
+  React.useEffect(() => {
+    const t = setInterval(() => setIdx(i => (i + 1) % landingComparisons.length), 4200);
+    return () => clearInterval(t);
+  }, []);
+  const { before, after } = landingComparisons[idx];
+  return e(
+    'div', { className: 'comparison-widget' },
+    e(
+      'div', { className: 'comparison-header' },
+      e('span', { className: 'comparison-label label-before' }, 'You type'),
+      e('span', { className: 'comparison-arrow' }, '→'),
+      e('span', { className: 'comparison-label label-after' }, 'PromptPilot builds')
+    ),
+    e(
+      'div', { className: 'comparison-body' },
+      e('div', { className: 'comparison-before' }, before),
+      e('div', { className: 'comparison-divider' }),
+      e('div', { className: 'comparison-after' }, after)
+    ),
+    e(
+      'div', { className: 'comparison-dots' },
+      landingComparisons.map((_, i) =>
+        e('button', {
+          key: i,
+          type: 'button',
+          className: 'comparison-dot' + (i === idx ? ' active' : ''),
+          onClick: () => setIdx(i),
+          'aria-label': 'Example ' + (i + 1),
+        })
       )
     )
   );
@@ -547,6 +766,16 @@ function App() {
   const [authMode, setAuthMode] = React.useState('signin');
   const [authForm, setAuthForm] = React.useState({ name: '', email: '', password: '', confirmPassword: '', termsAccepted: false, marketingOptIn: false });
   const [authError, setAuthError] = React.useState('');
+
+  // Verify stored token on mount; clear session if expired
+  React.useEffect(() => {
+    const stored = JSON.parse(localStorage.getItem(sessionKey) || 'null');
+    if (!stored?.token || stored?.demo) return;
+    fetch('/api/auth/me', { headers: { Authorization: `Bearer ${stored.token}` } })
+      .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+      .then(user => setSession(s => ({ ...s, ...user })))
+      .catch(() => { localStorage.removeItem(sessionKey); setSession(null); });
+  }, []);
   const [profileOpen, setProfileOpen] = React.useState(false);
   const [appSettings, setAppSettings] = React.useState(() => loadAppSettings(settingsStorageKey));
   const [form, setForm] = React.useState(() => ({ ...defaultForm, tool: loadAppSettings(settingsStorageKey).defaultTool || defaultForm.tool }));
@@ -566,6 +795,25 @@ function App() {
   const [listening, setListening] = React.useState(false);
   const recognitionRef = React.useRef(null);
   const [currentChatId, setCurrentChatId] = React.useState(null);
+  const [streak, setStreak] = React.useState(() => loadStreak());
+  const [resultRating, setResultRating] = React.useState(null);
+  const [activeExampleCategory, setActiveExampleCategory] = React.useState('student');
+  const [pasteHint, setPasteHint] = React.useState('');
+  const [skillLevel, setSkillLevel] = React.useState('normal');
+  const [diagRequest, setDiagRequest] = React.useState('');
+  const [diagResponse, setDiagResponse] = React.useState('');
+  const [diagResult, setDiagResult] = React.useState(null);
+  const [diagLoading, setDiagLoading] = React.useState(false);
+  const [adaptations, setAdaptations] = React.useState({});
+  const [adaptLoading, setAdaptLoading] = React.useState('');
+  const [translateInput, setTranslateInput] = React.useState('');
+  const [translateToTool, setTranslateToTool] = React.useState('chatgpt');
+  const [translateResult, setTranslateResult] = React.useState('');
+  const [translateLoading, setTranslateLoading] = React.useState(false);
+  const [translateError, setTranslateError] = React.useState('');
+  const [onboarded, setOnboarded] = React.useState(() => {
+    try { return Boolean(localStorage.getItem('promptpilot.onboarded')); } catch { return false; }
+  });
   const [chatHistory, setChatHistory] = React.useState(() => {
     try {
       return JSON.parse(localStorage.getItem(chatHistoryStorageKey) || '[]');
@@ -603,6 +851,17 @@ function App() {
         setAttachMenuOpen(false);
         setAccountPage('');
       }
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+        event.preventDefault();
+        document.querySelector('.apply-button[type=submit]:not([disabled])')?.click();
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key === 'k') {
+        event.preventDefault();
+        if (result) {
+          const text = result[activePrompt];
+          if (text) navigator.clipboard.writeText(text);
+        }
+      }
     }
 
     document.addEventListener('pointerdown', handlePointerDown);
@@ -612,7 +871,7 @@ function App() {
       document.removeEventListener('keydown', handleKeyDown);
       recognitionRef.current?.abort?.();
     };
-  }, []);
+  }, [result, activePrompt]);
 
   function toggleProfileMenu() {
     setProfileOpen((value) => !value);
@@ -660,58 +919,41 @@ function App() {
 
   async function submitAuth(event) {
     event.preventDefault();
+    setAuthError('');
     const email = authForm.email.trim();
-    const password = authForm.password;
     const name = authMode === 'create' ? authForm.name.trim() : nameFromEmail(email);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setAuthError('Enter a valid email to continue.');
-      return;
-    }
-    if (authMode === 'create' && name.length < 2) {
-      setAuthError('Enter your name to create an account.');
-      return;
-    }
-    if (password.length < 8) {
-      setAuthError('Password must be at least 8 characters.');
-      return;
-    }
-    if (authMode === 'create' && password !== authForm.confirmPassword) {
-      setAuthError('Passwords do not match.');
-      return;
-    }
-    if (!authForm.termsAccepted) {
-      setAuthError('You must agree to the Terms and Privacy Policy.');
-      return;
-    }
+    const password = authForm.password;
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setAuthError('Enter a valid email to continue.'); return; }
+    if (authMode === 'create' && name.length < 2) { setAuthError('Enter your name to create an account.'); return; }
+    if (authMode === 'create' && password.length < 8) { setAuthError('Password must be at least 8 characters.'); return; }
+    if (authMode === 'create' && password !== authForm.confirmPassword) { setAuthError('Passwords do not match.'); return; }
+    if (!authForm.termsAccepted) { setAuthError('You must agree to the Terms and Privacy Policy.'); return; }
 
     try {
-      const response = await fetch('/api/signups', {
+      const endpoint = authMode === 'create' ? '/api/auth/register' : '/api/auth/login';
+      const body = authMode === 'create'
+        ? { email, name, password, termsAccepted: authForm.termsAccepted, marketingOptIn: authForm.marketingOptIn }
+        : { email, password };
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email,
-          name,
-          authMode,
-          termsAccepted: authForm.termsAccepted,
-          marketingOptIn: authForm.marketingOptIn,
-          source: 'web',
-        }),
+        body: JSON.stringify(body),
       });
       const json = await response.json();
       if (!response.ok) throw new Error(json.error || 'Could not sign in.');
-      const nextSession = { name, email, authMode, termsAccepted: authForm.termsAccepted, marketingOptIn: authForm.marketingOptIn, createdAt: new Date().toISOString() };
-      setAppSettings((current) => ({ ...current, emailUpdates: authForm.marketingOptIn }));
+      const nextSession = { name: json.user.name, email: json.user.email, token: json.token, marketingOptIn: json.user.marketingOptIn, createdAt: new Date().toISOString() };
+      setAppSettings(c => ({ ...c, emailUpdates: json.user.marketingOptIn }));
       localStorage.setItem(sessionKey, JSON.stringify(nextSession));
       setSession(nextSession);
       setProfileOpen(false);
-      setAuthError('');
     } catch (err) {
-      setAuthError(err.message || String(err));
+      setAuthError(err.message || 'Something went wrong. Please try again.');
     }
   }
 
   function continueAsGuest() {
-    const nextSession = { name: 'Guest Pilot', email: 'guest@promptpilot.app', createdAt: new Date().toISOString(), demo: true };
+    const nextSession = { name: 'Guest', demo: true, createdAt: new Date().toISOString() };
     localStorage.setItem(sessionKey, JSON.stringify(nextSession));
     setSession(nextSession);
     setAuthError('');
@@ -748,7 +990,13 @@ function App() {
   async function handleAttachmentUpload(event) {
     const files = Array.from(event.target.files || []);
     if (!files.length) return;
-    const nextAttachments = await Promise.all(files.slice(0, 6).map((file) => (appSettings.fileTextExtraction ? readAttachment(file) : Promise.resolve(fileMetadata(file)))));
+    if (attachments.length >= 6) {
+      setError('Up to 6 files per prompt. Remove one to add another.');
+      event.target.value = '';
+      return;
+    }
+    const slots = 6 - attachments.length;
+    const nextAttachments = await Promise.all(files.slice(0, slots).map((file) => (appSettings.fileTextExtraction ? readAttachment(file) : Promise.resolve(fileMetadata(file)))));
     setAttachments((current) => [...current, ...nextAttachments].slice(0, 6));
     setAttachMenuOpen(false);
     event.target.value = '';
@@ -763,12 +1011,17 @@ function App() {
   }
 
   function buildGeneratePayload() {
+    const skillCtx = skillLevel === 'beginner'
+      ? 'Explain clearly and simply. Avoid technical jargon. Keep the response accessible to a complete beginner.'
+      : skillLevel === 'expert'
+        ? 'Assume domain expertise. Be precise and technical. Skip introductory basics and use industry terminology.'
+        : '';
     return {
       ...form,
-      audience: '',
-      outputFormat: '',
-      context: [form.context, attachmentContext(attachments), settingsPromptContext(appSettings)].filter(Boolean).join('\n\n'),
+      skillLevel,
+      context: [attachmentContext(attachments), settingsPromptContext(appSettings), skillCtx].filter(Boolean).join('\n\n'),
       avoid: defaultGuardrail,
+      hasImageAttachmentClient: attachments.some((f) => f.type.startsWith('image/')),
     };
   }
 
@@ -790,8 +1043,9 @@ function App() {
       return;
     }
 
+    const langKey = appSettings.spokenLanguage === 'auto' ? appSettings.language : appSettings.spokenLanguage;
     const recognition = new SpeechRecognition();
-    recognition.lang = languageCodes[appSettings.spokenLanguage === 'auto' ? appSettings.language : appSettings.spokenLanguage] || 'en-US';
+    recognition.lang = languageCodes[langKey] || 'en-US';
     recognition.interimResults = false;
     recognition.continuous = false;
     recognition.onresult = (event) => {
@@ -861,7 +1115,6 @@ function App() {
       tool: latestTurn.tool || current.tool,
       searchMode: latestTurn.searchMode || current.searchMode,
       topic: latestTurn.request || current.topic,
-      context: '',
     }));
     setResult(latestTurn.result);
     setActivePrompt('optimizedPrompt');
@@ -872,6 +1125,7 @@ function App() {
   }
 
   function deleteChat(chatId) {
+    if (!window.confirm('Delete this saved prompt?')) return;
     setChatHistory((current) => current.filter((chat) => chat.id !== chatId));
     if (currentChatId === chatId) setCurrentChatId(null);
   }
@@ -908,8 +1162,6 @@ function App() {
       ...current,
       topic: template.text,
       searchMode: template.category === 'Research' ? 'deep' : 'precision',
-      outputFormat: template.details[0] || current.outputFormat,
-      audience: template.category,
     }));
     setResult(null);
     setAttachments([]);
@@ -920,11 +1172,99 @@ function App() {
     document.getElementById('builder').scrollIntoView({ behavior: 'smooth' });
   }
 
+  async function launchInAI() {
+    if (!promptText) return;
+    const tool = form.tool;
+    const toolLabel = (aiTools.find(([v]) => v === tool) || ['', 'AI'])[1];
+    const prefillFn = aiToolPrefill[tool];
+
+    if (prefillFn) {
+      window.open(prefillFn(promptText), '_blank', 'noreferrer');
+      setPasteHint(`Opening ${toolLabel} — your prompt is already in the search box.`);
+      setTimeout(() => setPasteHint(''), 3000);
+    } else {
+      await navigator.clipboard.writeText(promptText);
+      setPasteHint(`✓ Prompt copied! ${toolLabel} is opening — just press Cmd+V (Mac) or Ctrl+V (Windows) to paste it, then hit Enter.`);
+      setTimeout(() => { window.open(aiToolUrls[tool], '_blank', 'noreferrer'); }, 400);
+      setTimeout(() => setPasteHint(''), 6000);
+    }
+  }
+
+  function rateResult(rating) {
+    setResultRating(rating);
+    if (currentChatId) {
+      setChatHistory(current =>
+        current.map(chat => chat.id === currentChatId ? { ...chat, rating } : chat)
+      );
+    }
+  }
+
+  async function runDiagnosis() {
+    if (!diagRequest.trim() || !diagResponse.trim()) return;
+    setDiagLoading(true);
+    setDiagResult(null);
+    try {
+      const response = await fetch('/api/diagnose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ originalRequest: diagRequest, badResponse: diagResponse, tool: form.tool }),
+      });
+      const json = await response.json();
+      setDiagResult(json);
+    } catch {
+      setDiagResult({ problems: ['Could not analyze. Please try again.'], improvedPrompt: '' });
+    } finally {
+      setDiagLoading(false);
+    }
+  }
+
+  function dismissOnboarding() {
+    try { localStorage.setItem('promptpilot.onboarded', '1'); } catch {}
+    setOnboarded(true);
+  }
+
+  async function adaptForTool(targetTool) {
+    if (adaptations[targetTool] || !result) return;
+    setAdaptLoading(targetTool);
+    try {
+      const response = await fetch('/api/adapt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topic: form.topic, tool: targetTool, searchMode: form.searchMode }),
+      });
+      const json = await response.json();
+      if (json.optimizedPrompt) setAdaptations(prev => ({ ...prev, [targetTool]: json.optimizedPrompt }));
+    } catch {}
+    finally { setAdaptLoading(''); }
+  }
+
+  async function runTranslate() {
+    if (!translateInput.trim()) return;
+    setTranslateLoading(true);
+    setTranslateResult('');
+    setTranslateError('');
+    try {
+      const response = await fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: translateInput, toTool: translateToTool }),
+      });
+      const json = await response.json();
+      if (!response.ok) throw new Error(json.error || 'Could not translate.');
+      setTranslateResult(json.translatedPrompt);
+    } catch (err) {
+      setTranslateError(err.message || 'Translation failed.');
+    } finally {
+      setTranslateLoading(false);
+    }
+  }
+
   async function generatePrompt(event) {
     event.preventDefault();
     setLoading(true);
     setError('');
     setResult(null);
+    setResultRating(null);
     try {
       const response = await fetch('/api/generate', {
         method: 'POST',
@@ -935,6 +1275,7 @@ function App() {
       if (!response.ok && json.error) throw new Error(json.error);
       setResult(json);
       saveChatTurn(json);
+      setStreak(bumpStreak());
       setActivePrompt('optimizedPrompt');
       setFollowUpAnswers('');
       if (appSettings.promptAlerts) {
@@ -974,35 +1315,79 @@ function App() {
 
   const promptText = result ? result[activePrompt] : '';
   const filteredTemplates = promptTemplates;
+  const qualityDisplay = result?.qualityScore ? `${result.qualityScore}%` : '—';
+  const provenanceLabel = result?.provenance === 'openai' ? 'Generated by AI' : result?.provenance === 'local-fallback' ? 'Local fallback' : 'Generated';
+  const liveScore = scoreRoughPrompt(form.topic);
+  const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const weekChats = chatHistory.filter(c => c.createdAt >= oneWeekAgo);
+  const avgScore = weekChats.length > 0
+    ? Math.round(weekChats.reduce((sum, c) => sum + (c.turns[c.turns.length - 1]?.result?.qualityScore || 0), 0) / weekChats.length)
+    : 0;
+  const patterns = analyzePromptPatterns(chatHistory);
 
   if (!session) {
     return e(
-      'div',
-      { className: 'signin-page' },
-      DemoVisual(),
+      'div', { className: 'signin-page' },
+      e('div', { className: 'wave-band wave-band-1', 'aria-hidden': 'true' }),
+      e('div', { className: 'wave-band wave-band-2', 'aria-hidden': 'true' }),
+      e(StarCascade, null),
       e(
-        'section',
-        { className: 'signin-panel' },
-        e('div', { className: 'brand dark' }, e('span', { className: 'mark' }, 'PP'), e('span', null, 'PromptPilot')),
-        e('h1', null, authMode === 'create' ? 'Create account' : 'Sign in'),
-        e('p', { className: 'lead' }, 'Create clearer AI prompts in seconds.'),
+        'div', { className: 'signin-inner' },
         e(
-          'div',
-          { className: 'auth-tabs' },
-          e('button', { type: 'button', className: authMode === 'signin' ? 'active' : '', onClick: () => { setAuthMode('signin'); setAuthError(''); } }, 'Sign in'),
-          e('button', { type: 'button', className: authMode === 'create' ? 'active' : '', onClick: () => { setAuthMode('create'); setAuthError(''); } }, 'Create account')
+          'div', { className: 'signin-left' },
+          e('div', { className: 'landing-brand' }, e('span', { className: 'mark' }, 'PP'), e('span', null, 'PROMPTPILOT')),
+          e('h1', { className: 'landing-h1' }, 'Stop giving AI ', e('em', null, 'half-formed'), ' requests.'),
+          e('p', { className: 'landing-sub' }, 'PromptPilot turns your rough idea into a structured, LLM-ready prompt your AI actually understands — in seconds.'),
+          e(
+            'div', { className: 'landing-features' },
+            e('span', { className: 'feature-tick' }, 'Trust Pack included'),
+            e('span', { className: 'feature-tick' }, '3 prompt modes'),
+            e('span', { className: 'feature-tick' }, '4 prompt variants'),
+            e('span', { className: 'feature-tick' }, 'Works with any AI tool')
+          ),
+          e(ComparisonWidget, null),
+          e(
+            'div', { className: 'tool-strip-row' },
+            e('span', { className: 'tool-strip-label' }, 'Works with'),
+            ['ChatGPT', 'Claude', 'Gemini', 'Grok', 'Perplexity', 'Copilot'].map(t =>
+              e('span', { key: t, className: 'tool-badge' }, t)
+            )
+          ),
         ),
         e(
-          'form',
-          { className: 'signin-form', onSubmit: submitAuth },
-          authMode === 'create' ? e('div', { className: 'field' }, e('label', null, 'Name'), e('input', { value: authForm.name, onChange: (event) => setAuthForm((current) => ({ ...current, name: event.target.value })), placeholder: 'Your name', required: true })) : null,
-          e('div', { className: 'field' }, e('label', null, 'Email'), e('input', { type: 'email', value: authForm.email, onChange: (event) => setAuthForm((current) => ({ ...current, email: event.target.value })), placeholder: 'you@example.com', required: true })),
-          e('div', { className: 'field' }, e('label', null, 'Password'), e('input', { type: 'password', value: authForm.password, onChange: (event) => setAuthForm((current) => ({ ...current, password: event.target.value })), placeholder: 'At least 8 characters', required: true, minLength: 8 })),
-          authMode === 'create' ? e('div', { className: 'field' }, e('label', null, 'Confirm password'), e('input', { type: 'password', value: authForm.confirmPassword, onChange: (event) => setAuthForm((current) => ({ ...current, confirmPassword: event.target.value })), placeholder: 'Repeat password', required: true, minLength: 8 })) : null,
-          e('label', { className: 'check-row' }, e('input', { type: 'checkbox', checked: authForm.termsAccepted, onChange: (event) => setAuthForm((current) => ({ ...current, termsAccepted: event.target.checked })), required: true }), e('span', null, 'I agree to the ', e('a', { href: '/terms.html', target: '_blank', rel: 'noreferrer' }, 'Terms and Conditions'), ' and ', e('a', { href: '/privacy.html', target: '_blank', rel: 'noreferrer' }, 'Privacy Policy'), '.')),
-          e('label', { className: 'check-row' }, e('input', { type: 'checkbox', checked: authForm.marketingOptIn, onChange: (event) => setAuthForm((current) => ({ ...current, marketingOptIn: event.target.checked })) }), e('span', null, 'Email me prompt tips, feature updates, newsletters, and offers.')),
-          authError && e('p', { className: 'auth-error' }, authError),
-          e('div', { className: 'actions' }, e('button', { type: 'submit' }, authMode === 'create' ? 'Create account' : 'Sign in'), e('button', { type: 'button', className: 'ghost', onClick: continueAsGuest }, 'Continue as guest'))
+          'section', { className: 'signin-panel' },
+          e('div', { className: 'brand dark' }, e('span', { className: 'mark' }, 'PP'), e('span', null, 'PromptPilot')),
+          e('h1', null, authMode === 'create' ? 'Create account' : 'Sign in'),
+          e('p', { className: 'lead' }, 'Better prompts in seconds.'),
+          e(
+            'div', { className: 'auth-tabs' },
+            e('button', { type: 'button', className: authMode === 'signin' ? 'active' : '', onClick: () => { setAuthMode('signin'); setAuthError(''); } }, 'Sign in'),
+            e('button', { type: 'button', className: authMode === 'create' ? 'active' : '', onClick: () => { setAuthMode('create'); setAuthError(''); } }, 'Create account')
+          ),
+          e(
+            'form', { className: 'signin-form', onSubmit: submitAuth },
+            authMode === 'create'
+              ? e('div', { className: 'field' }, e('label', null, 'Name'), e('input', { value: authForm.name, onChange: (ev) => setAuthForm(c => ({ ...c, name: ev.target.value })), placeholder: 'Your name', required: true }))
+              : null,
+            e('div', { className: 'field' }, e('label', null, 'Email'), e('input', { type: 'email', value: authForm.email, onChange: (ev) => setAuthForm(c => ({ ...c, email: ev.target.value })), placeholder: 'you@example.com', required: true })),
+            e('div', { className: 'field' },
+              e('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+                e('label', null, 'Password'),
+                authMode === 'signin' ? e('a', { href: '/reset-password.html', style: { fontSize: '0.8rem', color: '#818cf8', textDecoration: 'none' } }, 'Forgot password?') : null
+              ),
+              e('input', { type: 'password', value: authForm.password, onChange: (ev) => setAuthForm(c => ({ ...c, password: ev.target.value })), placeholder: authMode === 'create' ? 'Min. 8 characters' : 'Enter your password', required: true, autoComplete: authMode === 'create' ? 'new-password' : 'current-password' })
+            ),
+            authMode === 'create'
+              ? e('div', { className: 'field' }, e('label', null, 'Confirm password'), e('input', { type: 'password', value: authForm.confirmPassword, onChange: (ev) => setAuthForm(c => ({ ...c, confirmPassword: ev.target.value })), placeholder: 'Re-enter password', required: true, autoComplete: 'new-password' }))
+              : null,
+            e('label', { className: 'check-row' }, e('input', { type: 'checkbox', checked: authForm.termsAccepted, onChange: (ev) => setAuthForm(c => ({ ...c, termsAccepted: ev.target.checked })), required: true }), e('span', null, 'I agree to the ', e('a', { href: '/terms.html', target: '_blank', rel: 'noreferrer' }, 'Terms'), ' and ', e('a', { href: '/privacy.html', target: '_blank', rel: 'noreferrer' }, 'Privacy Policy'), '.')),
+            e('label', { className: 'check-row' }, e('input', { type: 'checkbox', checked: authForm.marketingOptIn, onChange: (ev) => setAuthForm(c => ({ ...c, marketingOptIn: ev.target.checked })) }), e('span', null, 'Email me prompt tips and product updates.')),
+            authError && e('p', { className: 'auth-error' }, authError),
+            e('div', { className: 'actions' },
+              e('button', { type: 'submit' }, authMode === 'create' ? 'Create account' : 'Continue with email'),
+              e('button', { type: 'button', className: 'ghost', onClick: continueAsGuest }, 'Continue as guest')
+            )
+          )
         )
       )
     );
@@ -1021,24 +1406,37 @@ function App() {
           closeAccountPage
         )
       : null,
-    accountPage === 'help' ? HelpPage(closeAccountPage) : null,
+    accountPage === 'help' ? e(HelpPage, { onBack: closeAccountPage }) : null,
     e(
       'header',
       { className: 'studio-header' },
-      e('div', { className: 'studio-brand' }, e('span', { className: 'mark' }, 'PP'), e('strong', null, 'PROMPTPILOT'), e('span', { className: 'brand-arrow' }, '>')),
+      e('div', { className: 'studio-brand' }, e('span', { className: 'mark' }, 'PP'), e('strong', null, 'PROMPTPILOT')),
       e(
         'nav',
         { className: 'studio-tabs' },
         e('a', { href: '#builder', className: activeSection === 'builder' ? 'active' : '', onClick: (event) => goToSection('builder', event) }, 'Builder'),
+        e('a', { href: '#diagnose', className: activeSection === 'diagnose' ? 'active' : '', onClick: (event) => goToSection('diagnose', event) }, 'Fix bad response'),
+        e('a', { href: '#translate', className: activeSection === 'translate' ? 'active' : '', onClick: (event) => goToSection('translate', event) }, 'Translate'),
         e('a', { href: '#history', className: activeSection === 'history' ? 'active' : '', onClick: (event) => goToSection('history', event) }, 'Chat history ', e('b', null, chatHistory.length)),
         e('a', { href: '#templates', className: activeSection === 'templates' ? 'active' : '', onClick: (event) => goToSection('templates', event) }, 'Prompt Kits ', e('b', null, filteredTemplates.length))
       ),
       e(
         'div',
         { className: 'top-actions' },
-        e('a', { className: 'icon-button', href: socialLinks.docs, target: '_blank', rel: 'noreferrer', title: 'Documentation', 'aria-label': 'Open documentation' }, Icon('docs')),
-        e('a', { className: 'icon-button instagram-button', href: socialLinks.instagram, target: '_blank', rel: 'noreferrer', title: 'Follow on Instagram', 'aria-label': 'Follow PromptPilot on Instagram' }, Icon('instagram')),
-        e('a', { className: 'icon-button x-button', href: socialLinks.twitter, target: '_blank', rel: 'noreferrer', title: 'Follow on X', 'aria-label': 'Follow PromptPilot on X' }, Icon('x')),
+        e('a', { className: 'icon-button', href: '/docs.html', target: '_blank', rel: 'noreferrer', title: 'Documentation', 'aria-label': 'Open documentation' }, Icon('docs')),
+        e('a', { className: 'icon-button', href: '#', title: 'Instagram', 'aria-label': 'Follow on Instagram' },
+          e('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' },
+            e('rect', { x: 2, y: 2, width: 20, height: 20, rx: 5, ry: 5 }),
+            e('path', { d: 'M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z' }),
+            e('line', { x1: 17.5, y1: 6.5, x2: 17.51, y2: 6.5 })
+          )
+        ),
+        e('a', { className: 'icon-button', href: '#', title: 'X (Twitter)', 'aria-label': 'Follow on X' },
+          e('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'currentColor' },
+            e('path', { d: 'M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-4.714-6.231-5.401 6.231H2.744l7.737-8.835L2.25 2.25h6.865l4.259 5.631 4.87-5.631zm-1.161 17.52h1.833L7.084 4.126H5.117z' })
+          )
+        ),
+        streak.count >= 2 ? e('span', { className: 'streak-badge', title: `${streak.count}-day prompt streak!` }, '🔥 ', `${streak.count}d`) : null,
         e(
           'div',
           { className: 'profile-wrap' },
@@ -1047,8 +1445,8 @@ function App() {
             ? e(
                 'div',
                 { className: 'profile-menu' },
+                e('div', { className: 'profile-info' }, e('strong', null, session.name || 'Guest'), session.email ? e('small', null, session.email) : null),
                 e('button', { type: 'button', className: 'profile-action', onClick: () => openAccountPage('settings', 'personalization') }, 'Personalization'),
-                e('button', { type: 'button', className: 'profile-action', onClick: () => openAccountPage('settings', 'account') }, 'Profile'),
                 e('button', { type: 'button', className: 'profile-action', onClick: () => openAccountPage('settings') }, 'Settings'),
                 e('button', { type: 'button', className: 'profile-action', onClick: () => openAccountPage('help') }, 'Help'),
                 e('button', { type: 'button', className: 'mini-ghost', onClick: signOut }, 'Sign out')
@@ -1060,6 +1458,16 @@ function App() {
     e(
       'main',
       { className: 'studio-layout' },
+      !onboarded ? e('div', { className: 'onboarding-tip-web' },
+        e('div', { className: 'onboarding-steps' },
+          e('div', { className: 'onboarding-step' }, e('span', { className: 'step-num' }, '1'), e('span', null, 'Type your rough idea')),
+          e('span', { className: 'step-arrow' }, '→'),
+          e('div', { className: 'onboarding-step' }, e('span', { className: 'step-num' }, '2'), e('span', null, 'We optimize it for your AI tool')),
+          e('span', { className: 'step-arrow' }, '→'),
+          e('div', { className: 'onboarding-step' }, e('span', { className: 'step-num' }, '3'), e('span', null, 'Copy & get a far better answer'))
+        ),
+        e('button', { type: 'button', className: 'onboarding-dismiss', onClick: dismissOnboarding, 'aria-label': 'Dismiss' }, 'Got it ×')
+      ) : null,
       e(
         'section',
         { className: 'prompt-feed' },
@@ -1101,14 +1509,34 @@ function App() {
                   e('div', { className: 'composer-tools right' }, e('button', { type: 'button', className: `composer-icon-button ${listening ? 'active' : ''}`, onClick: toggleVoiceInput, 'aria-label': 'Voice input' }, listening ? '■' : '🎙'))
                 )
               ),
+              form.topic.length > 5 ? e('div', { className: 'quality-meter' },
+                e('div', { className: 'quality-bar-wrap' },
+                  e('div', { className: `quality-bar qt-${liveScore.tier}`, style: { width: `${Math.max(4, liveScore.score)}%` } })
+                ),
+                e('div', { className: 'qm-row' },
+                  e('span', { className: `quality-label qt-${liveScore.tier}` },
+                    liveScore.tier === 'strong' ? '✓ Strong prompt' : liveScore.tier === 'good' ? 'Good start' : liveScore.tier === 'weak' ? 'Needs detail' : 'Keep typing…'
+                  ),
+                  e('span', { className: 'quality-score' }, `${liveScore.score}/100`)
+                ),
+                liveScore.tip ? e('p', { className: 'quality-tip' }, `Tip: ${liveScore.tip}`) : null
+              ) : null,
               attachments.length
-                ? e('div', { className: 'attachment-list' }, attachments.map((file) => e('button', { key: file.id, type: 'button', onClick: () => removeAttachment(file.id), title: 'Remove attachment' }, `${file.name} x`)))
+                ? e('div', { className: 'attachment-list' }, attachments.map((file) => e('button', { key: file.id, type: 'button', onClick: () => removeAttachment(file.id), title: 'Remove attachment' }, `${file.name}${file.binary ? ' (binary)' : ''} ×`)))
                 : null,
               e(
                 'div',
                 { className: 'form-grid compact' },
                 e('div', { className: 'field' }, e('label', null, 'AI tool'), e('select', { value: form.tool, onChange: (event) => update('tool', event.target.value) }, aiTools.map(([value, label]) => e('option', { key: value, value }, label)))),
                 e('div', { className: 'field' }, e('label', null, 'Mode'), e('select', { value: form.searchMode, onChange: (event) => update('searchMode', event.target.value) }, searchModes.map(([value, label]) => e('option', { key: value, value }, label))))
+              ),
+              e('div', { className: 'field full' },
+                e('label', null, 'My level'),
+                e('div', { className: 'skill-toggle' },
+                  [['beginner', 'Beginner'], ['normal', 'Normal'], ['expert', 'Expert']].map(([level, label]) =>
+                    e('button', { key: level, type: 'button', className: `skill-btn${skillLevel === level ? ' active' : ''}`, onClick: () => setSkillLevel(level) }, label)
+                  )
+                )
               ),
               e(
                 'div',
@@ -1126,26 +1554,166 @@ function App() {
               e(
                 'div',
                 { className: 'prompt-card-main' },
-                e('div', { className: 'template-rail result-rail' }, e('span', { className: 'template-spark' }, 'AI'), e('small', null, `${result.qualityScore || 80}%`), e('em', null, 'quality')),
+                e('div', { className: 'template-rail result-rail' }, e('span', { className: 'template-spark' }, 'AI'), e('small', null, qualityDisplay), e('em', null, 'quality')),
                 e(
                   'div',
                   { className: 'prompt-card-content' },
-                  e('div', { className: 'prompt-badges' }, e('span', null, result.provenance || 'Generated'), e('span', null, result.suggestedAIMode || 'Ready to copy')),
+                  e('div', { className: 'prompt-badges' }, e('span', null, provenanceLabel), e('span', null, result.suggestedAIMode || 'Ready to copy')),
                   e('h2', null, result.title || 'Generated prompt'),
-                  e('div', { className: 'tabs' }, [['optimizedPrompt', 'Best'], ['shortPrompt', 'Short'], ['advancedPrompt', 'Advanced'], ['trustPrompt', 'Trust Pack']].map(([key, label]) => e('button', { key, className: `tab ${activePrompt === key ? 'active' : ''}`, type: 'button', onClick: () => setActivePrompt(key) }, label))),
+                  e('div', { className: 'tabs' },
+                    [['optimizedPrompt', 'Optimized'], ['shortPrompt', 'Short'], ['advancedPrompt', 'Advanced'], ['trustPrompt', 'Trust Pack']].map(([key, label]) =>
+                      e('button', { key, className: `tab ${activePrompt === key ? 'active' : ''}`, type: 'button', onClick: () => setActivePrompt(key) }, label)
+                    )
+                  ),
                   e('div', { className: 'prompt-box' }, promptText),
-                  e('div', { className: 'card-actions' }, e('button', { type: 'button', className: 'apply-button', onClick: () => copyText(promptText) }, 'Copy for AI'), copyStatus && e('span', { className: 'subtle' }, copyStatus)),
-                  result.missingInfoQuestions?.length ? e(React.Fragment, null, e('h3', null, 'If you want it sharper'), e('ul', { className: 'list' }, result.missingInfoQuestions.map((item) => e('li', { key: item }, item))), e('textarea', { value: followUpAnswers, onChange: (event) => setFollowUpAnswers(event.target.value), placeholder: 'Answer these here, then refine.' }), e('div', { className: 'card-actions' }, e('button', { type: 'button', className: 'ask-button', onClick: refineWithAnswers }, 'Refine'))) : null
+                  e('div', { className: 'card-actions' },
+                    e('button', { type: 'button', className: 'apply-button', onClick: () => copyText(promptText) }, 'Copy for AI'),
+                    form.tool !== 'any-ai' && aiToolUrls[form.tool] ? e('button', { type: 'button', className: 'launch-btn', onClick: launchInAI }, `Open in ${(aiTools.find(([v]) => v === form.tool) || ['', 'AI'])[1]}`) : null,
+                    copyStatus && e('span', { className: 'subtle' }, copyStatus)
+                  ),
+                  pasteHint ? e('p', { className: 'paste-toast' }, pasteHint) : null,
+                  e('div', { className: 'rating-bar' },
+                    e('span', { className: 'rating-label' }, 'Did the AI give a great answer?'),
+                    e('div', { className: 'rating-buttons' },
+                      e('button', { type: 'button', className: `rating-btn${resultRating === 'good' ? ' rate-good' : ''}`, onClick: () => rateResult('good') }, '👍 Yes'),
+                      e('button', { type: 'button', className: `rating-btn${resultRating === 'bad' ? ' rate-bad' : ''}`, onClick: () => rateResult('bad') }, '👎 Needs work')
+                    ),
+                    resultRating === 'good' ? e('span', { className: 'rating-msg' }, '✓ Great — keep refining prompts to stay sharp.') : null,
+                    resultRating === 'bad' ? e('span', { className: 'rating-msg' }, '→ Try Refine below, switch to Deep mode, or add more context.') : null
+                  ),
+                  result.whyItWorks?.length ? e(React.Fragment, null, e('h3', null, 'Why this works'), e('ul', { className: 'list' }, result.whyItWorks.map((item) => e('li', { key: item }, item)))) : null,
+                  result.missingInfoQuestions?.length
+                    ? e(
+                        React.Fragment,
+                        null,
+                        e('h3', null, 'If you want it sharper'),
+                        e('ul', { className: 'list' }, result.missingInfoQuestions.map((item) => e('li', { key: item }, item))),
+                        e('div', { className: 'field' }, e('label', null, 'Refine: tell the AI what to adjust'), e('textarea', { value: followUpAnswers, onChange: (event) => setFollowUpAnswers(event.target.value), placeholder: 'Answer the questions above, then click Refine.' })),
+                        e('div', { className: 'card-actions' }, e('button', { type: 'button', className: 'ask-button', onClick: refineWithAnswers }, 'Refine'))
+                      )
+                    : null,
+                  result.verificationPlan?.length ? e(React.Fragment, null,
+                    e('h3', null, 'Verification steps'),
+                    e('div', { className: 'vp-list' }, result.verificationPlan.map((item, i) => e('div', { key: i, className: 'vp-item' }, e('span', { className: 'vp-num' }, i + 1), item)))
+                  ) : null,
+                  result.redFlags?.length ? e(React.Fragment, null,
+                    e('h3', null, '⚠ Watch for these'),
+                    e('div', { className: 'rf-list' }, result.redFlags.map((item, i) => e('div', { key: i, className: 'rf-item' }, e('em', { className: 'rf-icon' }, '⚠'), item)))
+                  ) : null,
+                  result.tags?.length ? e('div', { className: 'tags-strip' }, result.tags.map(tag => e('span', { key: tag, className: 'tag-pill' }, `#${tag}`))) : null,
+                  e('div', { className: 'adapt-section' },
+                    e('div', { className: 'adapt-row' },
+                      e('span', { className: 'adapt-label' }, 'Adapt for:'),
+                      aiTools.filter(([v]) => v !== 'any-ai' && v !== form.tool && aiToolUrls[v]).map(([toolVal, toolLabel]) =>
+                        e('button', {
+                          key: toolVal,
+                          type: 'button',
+                          className: `adapt-btn${adaptations[toolVal] ? ' done' : ''}`,
+                          onClick: () => adaptForTool(toolVal),
+                          disabled: adaptLoading === toolVal,
+                        }, adaptLoading === toolVal ? '…' : adaptations[toolVal] ? `✓ ${toolLabel}` : toolLabel)
+                      )
+                    ),
+                    Object.entries(adaptations).map(([toolVal, adaptedPrompt]) =>
+                      e('div', { key: toolVal, className: 'adapt-result' },
+                        e('div', { className: 'adapt-result-header' },
+                          e('strong', null, `For ${(aiTools.find(([v]) => v === toolVal) || ['', toolVal])[1]}`),
+                          e('button', { type: 'button', onClick: () => navigator.clipboard.writeText(adaptedPrompt) }, 'Copy')
+                        ),
+                        e('div', { className: 'adapt-prompt-box' }, adaptedPrompt)
+                      )
+                    )
+                  )
                 )
               )
             )
           : null,
-        e('div', { className: 'feed-section-title', id: 'templates' }, e('h2', null, 'Prompt kit recommendations'), e('span', null, `${filteredTemplates.length} matches`)),
+        e('div', { className: 'feed-section-title', id: 'templates' }, e('h2', null, 'Prompt kit recommendations'), e('span', null, `${filteredTemplates.length} templates available`)),
         filteredTemplates.map((template) => TemplateCard(template, applyTemplate)),
+        e(
+          'section',
+          { className: 'library-panel diag-panel', id: 'translate' },
+          e('h2', null, 'Translate a prompt'),
+          e('p', { className: 'subtle' }, 'Paste any AI prompt and reformat it for a different tool — useful when you have a ChatGPT-style prompt but want to use Claude, or vice versa.'),
+          e('div', { className: 'field' },
+            e('label', null, 'Your existing prompt'),
+            e('textarea', { value: translateInput, onChange: ev => setTranslateInput(ev.target.value), placeholder: 'Paste any prompt here — from ChatGPT, Claude, or anywhere else…', rows: 5 })
+          ),
+          e('div', { className: 'field' },
+            e('label', null, 'Translate for'),
+            e('select', { value: translateToTool, onChange: ev => setTranslateToTool(ev.target.value) },
+              aiTools.filter(([v]) => v !== 'any-ai').map(([v, l]) => e('option', { key: v, value: v }, l))
+            )
+          ),
+          e('div', { className: 'card-actions' },
+            e('button', { type: 'button', className: 'apply-button', onClick: runTranslate, disabled: translateLoading || !translateInput.trim() },
+              translateLoading ? 'Translating…' : 'Translate prompt'
+            )
+          ),
+          translateError ? e('p', { className: 'notice error' }, translateError) : null,
+          translateResult ? e(React.Fragment, null,
+            e('h3', null, `Reformatted for ${(aiTools.find(([v]) => v === translateToTool) || ['', translateToTool])[1]}`),
+            e('div', { className: 'prompt-box' }, translateResult),
+            e('div', { className: 'card-actions' },
+              e('button', { type: 'button', className: 'apply-button', onClick: () => navigator.clipboard.writeText(translateResult) }, 'Copy'),
+              e('button', { type: 'button', className: 'ask-button', onClick: () => { setTranslateInput(''); setTranslateResult(''); } }, 'Clear')
+            )
+          ) : null
+        ),
+        e(
+          'section',
+          { className: 'library-panel diag-panel', id: 'diagnose' },
+          e('h2', null, 'Fix a bad AI response'),
+          e('p', { className: 'subtle' }, 'Paste your original request and the AI answer that did not work. We will diagnose why and give you a better prompt.'),
+          e('div', { className: 'field' },
+            e('label', null, 'Your original request'),
+            e('textarea', { value: diagRequest, onChange: ev => setDiagRequest(ev.target.value), placeholder: 'What did you ask the AI?', rows: 3 })
+          ),
+          e('div', { className: 'field' },
+            e('label', null, 'What the AI returned'),
+            e('textarea', { value: diagResponse, onChange: ev => setDiagResponse(ev.target.value), placeholder: 'Paste the AI response here…', rows: 4 })
+          ),
+          e('div', { className: 'card-actions' },
+            e('button', { type: 'button', className: 'apply-button', onClick: runDiagnosis, disabled: diagLoading || !diagRequest.trim() || !diagResponse.trim() },
+              diagLoading ? 'Analyzing…' : 'Diagnose & Fix'
+            )
+          ),
+          diagResult ? e('div', { className: 'diag-result' },
+            e('h3', null, 'What went wrong'),
+            e('ul', { className: 'list' }, diagResult.problems.map((p, i) => e('li', { key: i }, p))),
+            diagResult.improvedPrompt ? e(React.Fragment, null,
+              e('h3', null, 'Improved prompt'),
+              e('div', { className: 'prompt-box' }, diagResult.improvedPrompt),
+              e('div', { className: 'card-actions' },
+                e('button', { type: 'button', className: 'apply-button', onClick: () => { setForm(c => ({ ...c, topic: diagResult.improvedPrompt })); goToSection('builder'); } }, 'Use this prompt'),
+                e('button', { type: 'button', className: 'ask-button', onClick: () => navigator.clipboard.writeText(diagResult.improvedPrompt) }, 'Copy')
+              )
+            ) : null
+          ) : null
+        ),
         e(
           'section',
           { className: 'library-panel', id: 'history' },
           e('h2', null, 'Chat history'),
+          weekChats.length > 0 ? e('div', { className: 'week-stats' },
+            e('div', { className: 'week-stat' }, e('strong', null, weekChats.length), e('span', null, 'this week')),
+            avgScore > 0 ? e('div', { className: 'week-stat' }, e('strong', null, `${avgScore}%`), e('span', null, 'avg quality')) : null,
+            streak.count >= 2 ? e('div', { className: 'week-stat' }, e('strong', null, `${streak.count}d`), e('span', null, 'streak 🔥')) : null
+          ) : null,
+          patterns ? e('div', { className: 'patterns-card' },
+            e('h3', null, 'Your prompt style'),
+            e('div', { className: 'week-stats' },
+              patterns.avgQuality > 0 ? e('div', { className: 'week-stat' }, e('strong', null, `${patterns.avgQuality}%`), e('span', null, 'avg quality')) : null,
+              patterns.avgWords > 0 ? e('div', { className: 'week-stat' }, e('strong', null, `~${patterns.avgWords} words`), e('span', null, 'avg prompt')) : null,
+              patterns.topToolLabel ? e('div', { className: 'week-stat' }, e('strong', null, patterns.topToolLabel), e('span', null, 'top tool')) : null
+            ),
+            e('p', { className: 'quality-tip', style: { margin: '10px 0 0' } },
+              patterns.hasRoles
+                ? '✓ You give role context consistently — that is a strong habit.'
+                : 'Tip: start prompts with "I am a [role]…" for better results.',
+              patterns.improving ? ' Your quality scores are trending up.' : ''
+            )
+          ) : null,
           chatHistory.length
             ? chatHistory.map((chat) => {
                 const latestTurn = chat.turns[chat.turns.length - 1];
@@ -1153,7 +1721,7 @@ function App() {
                   'article',
                   { key: chat.id, className: `saved-row ${chat.id === currentChatId ? 'active' : ''}` },
                   e('div', null, e('strong', null, chat.title), e('p', null, latestTurn?.request || 'PromptPilot chat'), e('small', null, `${chat.turns.length} ${chat.turns.length === 1 ? 'turn' : 'turns'}`)),
-                  e('div', { className: 'card-actions' }, e('button', { type: 'button', className: 'ask-button', onClick: () => loadChat(chat) }, 'Open'), e('button', { type: 'button', className: 'round-action danger', onClick: () => deleteChat(chat.id) }, 'Del'))
+                  e('div', { className: 'card-actions' }, e('button', { type: 'button', className: 'ask-button', onClick: () => loadChat(chat) }, 'Open'), e('button', { type: 'button', className: 'round-action danger', onClick: () => deleteChat(chat.id) }, 'Delete'))
                 );
               })
             : e('div', { className: 'empty' }, 'No chats yet.')

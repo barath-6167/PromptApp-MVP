@@ -4,6 +4,17 @@
   "webDir": "public",
   "bundledWebRuntime": false,
   "server": {
-    "cleartext": true
+    "url": "https://YOUR-PERMANENT-URL-HERE",
+    "androidScheme": "https",
+    "cleartext": false,
+    "allowNavigation": []
+  },
+  "ios": {
+    "contentInset": "always",
+    "backgroundColor": "#050507",
+    "scrollEnabled": false
+  },
+  "android": {
+    "backgroundColor": "#050507"
   }
 }
