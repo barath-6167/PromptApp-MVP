@@ -139,6 +139,17 @@ db.exec(`
 try { db.exec('ALTER TABLE users ADD COLUMN reset_token TEXT'); } catch {}
 try { db.exec('ALTER TABLE users ADD COLUMN reset_token_expires TEXT'); } catch {}
 
+// Feedback table — structured storage for analysis
+db.exec(`
+  CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message TEXT NOT NULL,
+    source TEXT,
+    email TEXT,
+    created_at TEXT NOT NULL
+  )
+`);
+
 // Prompt log — acquisition-value dataset (before/after pairs + quality signals)
 db.exec(`
   CREATE TABLE IF NOT EXISTS prompt_logs (
@@ -1819,6 +1830,25 @@ app.post('/api/auth/register', signupLimiter, async (req, res) => {
   ).run(email, name, passwordHash, termsAccepted ? 1 : 0, marketingOptIn ? 1 : 0, createdAt);
 
   const token = jwt.sign({ userId: result.lastInsertRowid, email, name }, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+
+  // Welcome email — non-blocking, failure doesn't affect signup
+  if (process.env.EMAIL_FROM) {
+    const appUrl = process.env.APP_URL || `http://localhost:${process.env.PORT || 5173}`;
+    mailer.sendMail({
+      from: `"PromptPilot" <${process.env.EMAIL_FROM}>`,
+      to: email,
+      subject: 'Welcome to PromptPilot!',
+      html: `
+        <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px">
+          <h2 style="margin:0 0 8px;color:#14171f">Welcome, ${name}!</h2>
+          <p style="color:#555">Your account is ready. Start crafting better AI prompts in seconds.</p>
+          <a href="${appUrl}" style="display:inline-block;margin:20px 0;padding:12px 24px;background:#4355ff;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Open PromptPilot</a>
+          <p style="color:#888;font-size:13px">You're receiving this because you signed up at PromptPilot.</p>
+        </div>
+      `,
+    }).catch(err => console.error('Welcome email error:', err.message));
+  }
+
   res.json({ ok: true, token, user: { email, name, marketingOptIn } });
 });
 
@@ -1981,6 +2011,9 @@ app.post('/api/feedback', signupLimiter, async (req, res) => {
   try {
     await fs.mkdir(DATA_DIR, { recursive: true });
     await fs.appendFile(FEEDBACK_FILE, `${JSON.stringify(record)}\n`, 'utf8');
+    db.prepare('INSERT INTO feedback (message, source, email, created_at) VALUES (?, ?, ?, ?)').run(
+      record.message, record.source, record.email || null, record.createdAt
+    );
     res.json({ ok: true });
   } catch (error) {
     console.error('Failed to save feedback:', error);
@@ -2108,3 +2141,61 @@ const PORT = process.env.PORT || 5173;
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`PromptPilot running on http://localhost:${PORT}`);
 });
+
+// ── Weekly tips email scheduler ──────────────────────────────────
+// Runs every 24 hours; sends tips only on Mondays to opted-in users.
+const WEEKLY_TIPS = [
+  {
+    subject: 'Tip: Add context to get better answers',
+    body: 'Start every prompt with <b>WHO</b> you are, <b>WHAT</b> you need, and <b>WHY</b> — AI gives 40% better answers with this context.',
+  },
+  {
+    subject: 'Tip: Use the right AI tool for the job',
+    body: 'ChatGPT is great for drafts, Claude excels at reasoning, Perplexity for research. PromptPilot helps you target the right one.',
+  },
+  {
+    subject: 'Tip: Structure your output format',
+    body: 'Tell AI exactly how to format the answer — bullet list, table, numbered steps — and you\'ll spend less time reformatting.',
+  },
+  {
+    subject: 'Tip: Rate your prompts to improve faster',
+    body: 'After each generated prompt, tap thumbs up/down. This trains your intuition for what makes a great prompt.',
+  },
+];
+
+setInterval(async () => {
+  if (!process.env.EMAIL_FROM) return;
+  if (new Date().getDay() !== 1) return; // Mondays only
+
+  const users = db.prepare('SELECT email, name FROM users WHERE marketing_opt_in = 1').all();
+  if (!users.length) return;
+
+  const weekNum = Math.floor(Date.now() / (7 * 24 * 60 * 60 * 1000));
+  const tip = WEEKLY_TIPS[weekNum % WEEKLY_TIPS.length];
+  const appUrl = process.env.APP_URL || `http://localhost:${PORT}`;
+
+  let sent = 0;
+  for (const user of users) {
+    try {
+      await mailer.sendMail({
+        from: `"PromptPilot" <${process.env.EMAIL_FROM}>`,
+        to: user.email,
+        subject: tip.subject,
+        html: `
+          <div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px">
+            <h2 style="margin:0 0 8px;color:#14171f">${tip.subject}</h2>
+            <p style="color:#555">Hi ${user.name}, here's your weekly prompt tip:</p>
+            <p style="color:#14171f;font-size:16px;line-height:1.6;padding:16px;background:#f7f9fc;border-radius:8px">${tip.body}</p>
+            <a href="${appUrl}" style="display:inline-block;margin:20px 0;padding:12px 24px;background:#4355ff;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Try it now</a>
+            <p style="color:#aaa;font-size:12px">To unsubscribe, reply to this email with "unsubscribe".</p>
+          </div>
+        `,
+      });
+      sent += 1;
+      await new Promise(r => setTimeout(r, 2000)); // avoid Gmail rate limits
+    } catch (err) {
+      console.error(`Tips email error for ${user.email}:`, err.message);
+    }
+  }
+  console.log(`[tips] Sent weekly tip "${tip.subject}" to ${sent} users`);
+}, 24 * 60 * 60 * 1000);

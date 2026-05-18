@@ -119,3 +119,62 @@ The MVP sign-in screen collects email, password input, required Terms/Privacy ag
 Prompt format:
 
 Generated prompts are intentionally not casual human-style questions. PromptPilot outputs clean instruction contracts with role, objective, audience, context, output contract, constraints, avoid-rules, reasoning rules, quality gate, and Trust Pack verification language so AI tools can parse the request more reliably without XML-style tags.
+
+---
+
+Beta Deployment (Free)
+======================
+
+### Option A — Railway (Recommended, ~$5 free credit/month)
+
+1. Go to railway.app → New Project → Deploy from GitHub
+2. Select `barath-6167/PromptApp-MVP`
+3. Add environment variables in the Railway dashboard:
+   - `OPENAI_API_KEY` — your OpenAI key
+   - `JWT_SECRET` — any 64-char random string
+   - `OWNER_SECRET` — your private owner key (16+ chars)
+   - `OWNER_EMAIL` — your email
+   - `EMAIL_FROM` — your Gmail address
+   - `EMAIL_PASSWORD` — Gmail App Password (see below)
+   - `APP_URL` — `https://your-project.up.railway.app`
+   - `NODE_ENV` — `production`
+   - `PORT` — `5173`
+4. Add a Volume mounted at `/app/data` so the SQLite database persists across deploys
+5. Railway auto-detects Node.js and runs `npm start`
+
+### Option B — Render (Free tier, sleeps after 15 min idle)
+
+1. render.com → New → Web Service → Connect GitHub → select this repo
+2. Build Command: `npm install` / Start Command: `node server.js`
+3. Add the same environment variables as above
+4. Warning: Render free tier uses ephemeral disk — SQLite data is lost on restart. Use Railway or add Render Disk ($7/mo) for persistence.
+
+### Gmail App Password Setup
+
+1. Enable 2-Factor Auth on your Gmail account
+2. Google Account → Security → App Passwords → create one named "PromptPilot"
+3. Use the 16-char password as `EMAIL_PASSWORD`
+4. This gives you ~500 free emails/day — enough for beta
+
+### Sharing with Beta Testers
+
+Share the deployed URL. Users can create accounts, use the app, and will receive:
+- A welcome email immediately on signup
+- Weekly tip emails every Monday (if they opted into marketing updates)
+
+### Monitoring Users & Feedback
+
+```bash
+# Run locally against data/users.db, or via Railway shell:
+node -e "
+  const db = require('better-sqlite3')('./data/users.db');
+  console.table(db.prepare('SELECT email, created_at FROM users').all());
+  console.table(db.prepare('SELECT message, created_at FROM feedback ORDER BY created_at DESC LIMIT 20').all());
+  console.table(db.prepare('SELECT tool, AVG(quality_score) avg, COUNT(*) uses FROM prompt_logs GROUP BY tool').all());
+"
+```
+
+Progress Tracking
+=================
+
+See PROGRESS.md for the full feature checklist — what is done, in progress, and planned.
