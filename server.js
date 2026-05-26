@@ -116,7 +116,6 @@ const FEEDBACK_FILE = path.join(DATA_DIR, 'feedback.jsonl');
 const OPENAI_TIMEOUT_MS = parseInt(process.env.OPENAI_TIMEOUT_MS || '25000', 10);
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-in-production';
 const JWT_EXPIRES = '30d';
-const OWNER_SECRET = process.env.OWNER_SECRET || '';
 const OWNER_EMAIL = process.env.OWNER_EMAIL || '';
 
 const mailer = nodemailer.createTransport({
@@ -2745,29 +2744,6 @@ app.post('/api/auth/reset-password', signupLimiter, async (req, res) => {
   res.json({ ok: true, token: jwtToken, user: { email: user.email, name: user.name } });
 });
 
-// ── Owner auto-login — secret URL token ─────────────────────────
-// Usage: visit /?k=<OWNER_SECRET> on mobile to sign in instantly.
-// Set OWNER_SECRET and OWNER_EMAIL in .env. Never expose the secret publicly.
-const ownerLimiter = makeRateLimiter(60 * 1000, 5); // 5 attempts/min per IP
-
-app.get('/api/auth/owner', ownerLimiter, (req, res) => {
-  const k = typeof req.query.k === 'string' ? req.query.k.trim() : '';
-  if (!OWNER_SECRET || k.length < 16 || k !== OWNER_SECRET) {
-    // Generic error — don't reveal whether the endpoint exists
-    return res.status(401).json({ error: 'Unauthorized.' });
-  }
-  const user = OWNER_EMAIL
-    ? db.prepare('SELECT id, email, name FROM users WHERE email = ?').get(OWNER_EMAIL)
-    : null;
-  const userId = user?.id || 0;
-  const email = user?.email || OWNER_EMAIL || 'owner@promptpilot';
-  const name = user?.name || 'Owner';
-  const token = jwt.sign({ userId, email, name, isOwner: true }, JWT_SECRET, {
-    expiresIn: JWT_EXPIRES,
-  });
-  res.json({ ok: true, token, user: { email, name, marketingOptIn: false } });
-});
-
 // ── Legacy signup collector (kept for non-auth submissions) ──────
 app.post('/api/signups', signupLimiter, async (req, res) => {
   const email = cleanEmail(req.body?.email);
@@ -3090,7 +3066,6 @@ app.post('/api/auth/firebase', signupLimiter, async (req, res) => {
 
 // ── Global error handler — never leak stack traces to clients ────
 app.use((err, req, res, next) => {
-   
   console.error('[server error]', err.message);
   res.status(500).json({ error: 'Something went wrong. Please try again.' });
 });
@@ -3168,11 +3143,17 @@ app.patch('/api/auth/profile', (req, res) => {
   }
 });
 
-// ── Admin dashboard (owner-only) ──────────────────────────────────
+// ── Admin dashboard (owner email required) ────────────────────────
 app.get('/admin', (req, res) => {
-  const k = typeof req.query.k === 'string' ? req.query.k.trim() : '';
-  if (!OWNER_SECRET || k.length < 8 || k !== OWNER_SECRET)
+  const auth = req.headers.authorization || '';
+  if (!auth.startsWith('Bearer ')) return res.status(401).send('Unauthorized');
+  let payload;
+  try {
+    payload = jwt.verify(auth.slice(7), JWT_SECRET);
+  } catch {
     return res.status(401).send('Unauthorized');
+  }
+  if (!OWNER_EMAIL || payload.email !== OWNER_EMAIL) return res.status(403).send('Forbidden');
 
   const totalUsers = db.prepare('SELECT COUNT(*) as n FROM users').get().n;
   const totalPrompts = db.prepare('SELECT COUNT(*) as n FROM prompt_logs').get().n;
