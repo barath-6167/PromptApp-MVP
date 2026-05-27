@@ -1,0 +1,52 @@
+name: Stale issue verification
+
+on:
+  schedule:
+    - cron: '0 11 * * 3'  # Every Wednesday at 11:00 UTC
+  workflow_dispatch:
+
+jobs:
+  verify-stale:
+    name: Comment on stale issues requesting update
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+
+    steps:
+      - name: Notify on stale issues
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'status:stale',
+              per_page: 100,
+            });
+
+            for (const issue of issues) {
+              if (issue.pull_request) continue;
+
+              // Check if we already commented this week
+              const comments = await github.rest.issues.listComments({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                per_page: 5,
+              });
+
+              const recentBot = comments.data.some(c => {
+                const age = (new Date() - new Date(c.created_at)) / (1000 * 60 * 60 * 24);
+                return c.user.type === 'Bot' && age < 7 && c.body.includes('stale');
+              });
+
+              if (recentBot) continue;
+
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                body: `🕐 **Stale issue check:** This issue has exceeded its SLA target and has had no recent activity.\n\nOptions:\n- Update the issue with current status\n- Reassign or re-prioritise\n- Close if no longer relevant\n\nIf this issue is still active, remove the \`status:stale\` label.`
+              });
+            }

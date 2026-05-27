@@ -1,0 +1,76 @@
+name: Finding
+description: A single observation from an audit, code review, or incident
+labels: ["type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A finding is one specific, actionable observation. For full audit reports, use the
+        Audit Report template instead. Findings are also saved in `docs/findings/`.
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      options:
+        - "Critical — active security risk or data loss; fix before next deploy"
+        - "High — significant risk; fix within current sprint"
+        - "Medium — meaningful degradation; fix within 30 days"
+        - "Low — minor; fix opportunistically"
+        - "Info — observation only; no immediate action"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - area:auth
+        - area:billing
+        - area:prompt-generation
+        - area:mobile-pwa
+        - area:web
+        - area:infra
+        - area:email
+        - area:other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: source
+    attributes:
+      label: Source
+      options:
+        - Audit
+        - Code review
+        - Incident / postmortem
+        - User report
+        - External security scan
+        - CI / automated tool
+    validations:
+      required: true
+
+  - type: textarea
+    id: observation
+    attributes:
+      label: Observation
+      description: What was found? Include file path and line number if relevant.
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: What breaks or degrades if this is not addressed?
+    validations:
+      required: true
+
+  - type: textarea
+    id: recommendation
+    attributes:
+      label: Recommendation
+      description: Minimal change needed. Not a full refactor unless one is truly required.
+    validations:
+      required: true

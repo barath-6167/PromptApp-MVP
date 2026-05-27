@@ -1,0 +1,57 @@
+name: Audit Report
+description: Results of a structured code, security, or compliance audit
+labels: ["type:chore"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Audit reports are also saved as files in `docs/audits/YYYY-MM-DD-area-topic.md`.
+        This issue tracks follow-up actions.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Audit area
+      options:
+        - Security headers + OWASP
+        - GDPR / CCPA deletion paths
+        - Rate limiting coverage
+        - Dependency vulnerabilities (npm audit)
+        - App Store compliance (iOS 5.1.2(i))
+        - Accessibility (axe-core)
+        - Performance (per-file kB budget)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: Verdict
+      options:
+        - PASS
+        - PASS WITH NOTES
+        - FAIL
+    validations:
+      required: true
+
+  - type: textarea
+    id: findings
+    attributes:
+      label: Findings summary
+      description: List findings. Each serious finding should become its own issue (use the Finding template).
+    validations:
+      required: true
+
+  - type: input
+    id: doc_link
+    attributes:
+      label: Full audit document
+      description: Path to the audit file in docs/audits/
+      placeholder: docs/audits/2026-05-25-security-headers.md
+
+  - type: input
+    id: next_review
+    attributes:
+      label: Next review date
+      placeholder: "2026-09-01"

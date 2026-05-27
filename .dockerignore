@@ -1,0 +1,10 @@
+node_modules
+.env
+data/
+ios/
+android/
+.git
+*.log
+.DS_Store
+.claude/
+demo-video/

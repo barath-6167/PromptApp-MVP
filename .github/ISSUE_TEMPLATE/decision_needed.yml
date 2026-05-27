@@ -1,0 +1,54 @@
+name: Decision Needed
+description: An architectural or product decision is blocking work
+labels: ["type:adr", "status:needs-decision"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this when you are blocked and need a decision before proceeding.
+        Decisions that affect stack or architecture result in an ADR in `docs/decisions/`.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: What decision is needed?
+      description: Describe the situation and what is being blocked.
+    validations:
+      required: true
+
+  - type: textarea
+    id: options
+    attributes:
+      label: Options considered
+      description: |
+        List at least 2 options with their trade-offs.
+        Format: **Option A:** pros / cons
+    validations:
+      required: true
+
+  - type: textarea
+    id: recommendation
+    attributes:
+      label: Recommendation
+      description: Which option do you lean toward and why?
+
+  - type: dropdown
+    id: adr
+    attributes:
+      label: Does this decision warrant a new ADR?
+      options:
+        - "Yes — affects stack, architecture, or security"
+        - "No — product or UX decision only"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: urgency
+    attributes:
+      label: Urgency
+      options:
+        - Blocking active work — decide this week
+        - Should decide before next sprint
+        - Not urgent — discuss when convenient
+    validations:
+      required: true

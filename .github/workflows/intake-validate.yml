@@ -1,0 +1,43 @@
+name: Issue intake validation
+
+on:
+  issues:
+    types: [opened, edited]
+
+jobs:
+  validate:
+    name: Validate issue labels and add to board
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+
+    steps:
+      - name: Check required labels
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const labels = issue.labels.map(l => l.name);
+
+            const hasArea = labels.some(l => l.startsWith('area:'));
+            const hasType = labels.some(l => l.startsWith('type:'));
+
+            const missing = [];
+            if (!hasArea) missing.push('area:*');
+            if (!hasType) missing.push('type:*');
+
+            if (missing.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issue.number,
+                body: `⚠️ **Intake validation:** This issue is missing required labels: \`${missing.join('`, `')}\`.\n\nPlease add:\n- One **area** label (\`area:auth\`, \`area:prompt-generation\`, \`area:mobile-pwa\`, etc.)\n- One **type** label (\`type:bug\`, \`type:feature\`, \`type:chore\`, etc.)\n\nSee [label guide](../blob/main/scripts/setup-labels.sh) for all options.`
+              });
+            }
+
+      # To add issues to a Projects v2 board automatically, uncomment and configure:
+      # - name: Add to project board
+      #   uses: actions/add-to-project@v1
+      #   with:
+      #     project-url: https://github.com/users/Barath/projects/<PROJECT_NUMBER>
+      #     github-token: ${{ secrets.ADD_TO_PROJECT_PAT }}

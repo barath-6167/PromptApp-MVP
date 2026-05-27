@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+
+  format:
+    name: Format check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  smoke:
+    name: Smoke (Express boots, /health returns 200)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Create data directory
+        run: mkdir -p data
+      - name: Start server with stub env and check /health
+        run: |
+          # Stub env — Firebase won't connect but Express should bind and serve /health
+          export PORT=3999
+          export JWT_SECRET="ci-stub-secret-at-least-32-characters-long"
+          export OPENAI_API_KEY="sk-stub"
+          export OPENAI_MODEL="gpt-4o-mini"
+          export OPENAI_TIMEOUT_MS="5000"
+          export DATA_DIR="./data"
+          export NODE_ENV="test"
+          export APP_URL="http://localhost:3999"
+          export OWNER_SECRET="ci-stub-owner-secret"
+          export OWNER_EMAIL="ci@example.com"
+          export EMAIL_FROM="ci@example.com"
+          export EMAIL_PASSWORD="stub"
+          export FIREBASE_API_KEY="stub"
+          export FIREBASE_AUTH_DOMAIN="stub.firebaseapp.com"
+          export FIREBASE_PROJECT_ID="stub-project"
+          export FIREBASE_CLIENT_EMAIL="firebase-adminsdk@stub-project.iam.gserviceaccount.com"
+          export FIREBASE_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xHn/ygWep4sE\n-----END RSA PRIVATE KEY-----\n"
+
+          node server.js &
+          SERVER_PID=$!
+
+          # Wait for server to bind
+          for i in $(seq 1 10); do
+            if curl -sf http://localhost:3999/health > /dev/null 2>&1; then
+              echo "✓ /health returned 200"
+              kill $SERVER_PID
+              exit 0
+            fi
+            sleep 1
+          done
+
+          echo "✗ Server did not respond on /health within 10 seconds"
+          kill $SERVER_PID 2>/dev/null || true
+          exit 1

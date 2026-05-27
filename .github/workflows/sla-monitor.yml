@@ -1,0 +1,56 @@
+name: SLA monitor
+
+on:
+  schedule:
+    - cron: '0 10 * * 1'  # Every Monday at 10:00 UTC
+
+jobs:
+  check-sla:
+    name: Flag issues exceeding SLA
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+
+    steps:
+      - name: Check open issues against SLA targets
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const now = new Date();
+            const SLA = {
+              'priority:critical': 1,   // 1 day
+              'priority:high':     7,   // 7 days
+              'priority:medium':  30,   // 30 days
+              'priority:low':     90,   // 90 days
+            };
+
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 100,
+            });
+
+            for (const issue of issues) {
+              if (issue.pull_request) continue;
+
+              const labels = issue.labels.map(l => l.name);
+              const priorityLabel = labels.find(l => l.startsWith('priority:'));
+              if (!priorityLabel) continue;
+
+              const slaDays = SLA[priorityLabel];
+              if (!slaDays) continue;
+
+              const createdAt = new Date(issue.created_at);
+              const ageDays = (now - createdAt) / (1000 * 60 * 60 * 24);
+
+              if (ageDays > slaDays && !labels.includes('status:stale')) {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: issue.number,
+                  labels: ['status:stale'],
+                });
+                console.log(`Flagged #${issue.number} as stale (${Math.round(ageDays)} days, SLA: ${slaDays} days)`);
+              }
+            }
