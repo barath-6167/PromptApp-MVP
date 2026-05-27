@@ -1,6 +1,6 @@
 {
-  "name": "PromptPilot",
-  "short_name": "PromptPilot",
+  "name": "Prompt Pilot AI",
+  "short_name": "Prompt Pilot AI",
   "description": "Turn rough ideas into better AI prompts in seconds.",
   "start_url": "/",
   "display": "standalone",
