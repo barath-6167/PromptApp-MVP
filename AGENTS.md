@@ -211,3 +211,5 @@ See `.claude/rules/role-defaults.md` for the full list. Short version:
 - Never add a new endpoint without JWT auth + rate limiting
 - Never add a new npm package without a stated reason
 - Never create new route files without an ADR (routes go in `server.js` for now)
+
+<!-- CI smoke test: this line will be removed -->
