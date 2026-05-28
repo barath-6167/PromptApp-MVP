@@ -78,7 +78,7 @@ jobs:
           export FIREBASE_AUTH_DOMAIN="stub.firebaseapp.com"
           export FIREBASE_PROJECT_ID="stub-project"
           export FIREBASE_CLIENT_EMAIL="firebase-adminsdk@stub-project.iam.gserviceaccount.com"
-          export FIREBASE_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xHn/ygWep4sE\n-----END RSA PRIVATE KEY-----\n"
+          export FIREBASE_PRIVATE_KEY="stub-private-key-for-ci-only"
 
           node server.js &
           SERVER_PID=$!

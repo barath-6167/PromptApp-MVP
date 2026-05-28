@@ -1,5 +1,4 @@
-PromptPilot Mobile MVP
-======================
+# PromptPilot Mobile MVP
 
 PromptPilot is a mobile-first AI prompt coach. It turns a rough human request into a clean, structured AI-ready prompt for many AI tools, including ChatGPT, Claude, Gemini, Grok, Meta AI, Perplexity, Copilot, and other assistants.
 
@@ -62,7 +61,7 @@ ipconfig getifaddr en0
 3. Edit `public/config.js` and set:
 
 ```js
-window.PROMPTPILOT_API_BASE = "http://YOUR_MAC_IP:5173";
+window.PROMPTPILOT_API_BASE = 'http://YOUR_MAC_IP:5173';
 ```
 
 4. Sync the native projects:
@@ -122,8 +121,7 @@ Generated prompts are intentionally not casual human-style questions. PromptPilo
 
 ---
 
-Beta Deployment (Free)
-======================
+# Beta Deployment (Free)
 
 ### Option A — Railway (Recommended, ~$5 free credit/month)
 
@@ -159,6 +157,7 @@ Beta Deployment (Free)
 ### Sharing with Beta Testers
 
 Share the deployed URL. Users can create accounts, use the app, and will receive:
+
 - A welcome email immediately on signup
 - Weekly tip emails every Monday (if they opted into marketing updates)
 
@@ -174,7 +173,6 @@ node -e "
 "
 ```
 
-Progress Tracking
-=================
+# Progress Tracking
 
 See PROGRESS.md for the full feature checklist — what is done, in progress, and planned.
