@@ -210,22 +210,62 @@ db.exec(`
 
 function logPrompt(rawPrompt, result, tool, skillLevel, userId) {
   try {
-    db.prepare(
-      'INSERT INTO prompt_logs (raw_prompt, optimized_prompt, quality_score, tool, intent, tags, skill_level, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(
-      String(rawPrompt || '').slice(0, 1200),
-      String(result.optimizedPrompt || '').slice(0, 2000),
-      result.qualityScore || 0,
-      String(tool || 'any-ai'),
-      String(result.intent || ''),
-      Array.isArray(result.tags) ? result.tags.join(',') : '',
-      String(skillLevel || 'normal'),
-      userId || null,
-      new Date().toISOString()
-    );
+    const info = db
+      .prepare(
+        'INSERT INTO prompt_logs (raw_prompt, optimized_prompt, quality_score, tool, intent, tags, skill_level, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(
+        String(rawPrompt || '').slice(0, 1200),
+        String(result.optimizedPrompt || '').slice(0, 2000),
+        result.qualityScore || 0,
+        String(tool || 'any-ai'),
+        String(result.intent || ''),
+        Array.isArray(result.tags) ? result.tags.join(',') : '',
+        String(skillLevel || 'normal'),
+        userId || null,
+        new Date().toISOString()
+      );
+    return info.lastInsertRowid;
   } catch {
     /* log failure is non-fatal */
+    return null;
   }
+}
+
+function getUserPersonalisationHint(userId) {
+  if (!userId) return '';
+  const rows = db
+    .prepare(
+      "SELECT intent, tags FROM prompt_logs WHERE user_id = ? AND rating = 'good' ORDER BY created_at DESC LIMIT 20"
+    )
+    .all(userId);
+  if (rows.length < 3) return '';
+
+  const intentCount = {};
+  const tagCount = {};
+  for (const row of rows) {
+    if (row.intent) intentCount[row.intent] = (intentCount[row.intent] || 0) + 1;
+    if (row.tags) {
+      for (const tag of row.tags.split(',')) {
+        const t = tag.trim();
+        if (t) tagCount[t] = (tagCount[t] || 0) + 1;
+      }
+    }
+  }
+
+  const topIntent = Object.entries(intentCount).sort((a, b) => b[1] - a[1])[0]?.[0];
+  const topTags = Object.entries(tagCount)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(e => e[0])
+    .filter(Boolean);
+
+  const parts = [];
+  if (topIntent) parts.push(`This user most often writes prompts with intent: "${topIntent}"`);
+  if (topTags.length) parts.push(`Their top-rated prompts covered: ${topTags.join(', ')}`);
+  if (!parts.length) return '';
+
+  return `━━━ USER PERSONALISATION (${rows.length} highly-rated prompts) ━━━\n${parts.join('. ')}.\nLean into these patterns when choosing role, specificity level, and domain framing.`;
 }
 
 function optionalAuth(req) {
@@ -2403,7 +2443,7 @@ function parseOutputText(response) {
   return text;
 }
 
-async function generateWithOpenAI(data) {
+async function generateWithOpenAI(data, personalisationHint = '') {
   const toolGuidance =
     data.tool !== 'any-ai' && AI_TOOLS[data.tool]?.guidance
       ? `When generating prompts targeted at ${AI_TOOLS[data.tool].label}: ${AI_TOOLS[data.tool].guidance}`
@@ -2497,6 +2537,7 @@ async function generateWithOpenAI(data) {
     data.intent
       ? `━━━ USER REQUEST INTENT ━━━\nClassified intent: "${data.intent}" | Ambiguity: "${data.ambiguity}".\nBegin each prompt variant with this execution directive (first sentence before the role): "${executionDirective(data.intent, data.ambiguity)}"`
       : '',
+    personalisationHint,
     '',
     'The whyItWorks, verificationPlan, and redFlags must be specific to the actual topic — not generic filler that could apply to any request.',
     'Return only JSON matching the provided schema.',
@@ -2856,43 +2897,51 @@ app.post('/api/generate', generateLimiter, async (req, res) => {
     ? 'Your request was over 1200 characters and was trimmed. Consider splitting it into smaller parts for best results.'
     : null;
 
+  const personalisationHint = getUserPersonalisationHint(userId);
+  const personalised = Boolean(personalisationHint);
+
   if (!client) {
     const fallback = fallbackGenerate(data);
-    logPrompt(data.topic, fallback, data.tool, skillLevel, userId);
-    return res.json(
-      truncationWarning
-        ? { ...fallback, warning: truncationWarning, ...(guestInfo || {}) }
-        : { ...fallback, ...(guestInfo || {}) }
-    );
+    const logId = logPrompt(data.topic, fallback, data.tool, skillLevel, userId);
+    return res.json({
+      ...fallback,
+      promptLogId: logId,
+      ...(truncationWarning ? { warning: truncationWarning } : {}),
+      ...(guestInfo || {}),
+    });
   }
 
   try {
-    const generated = await generateWithOpenAI(data);
+    const generated = await generateWithOpenAI(data, personalisationHint);
     const wordingIssues = promptPackageIssues(generated, data);
     if (wordingIssues.length) {
       const fallback = fallbackGenerate(data);
-      logPrompt(data.topic, fallback, data.tool, skillLevel, userId);
+      const logId = logPrompt(data.topic, fallback, data.tool, skillLevel, userId);
       return res.json({
         ...fallback,
+        promptLogId: logId,
         warning:
           truncationWarning ||
           'OpenAI output did not pass PromptPilot quality checks, so a local prompt was returned.',
         ...(guestInfo || {}),
       });
     }
-    logPrompt(data.topic, generated, data.tool, skillLevel, userId);
+    const logId = logPrompt(data.topic, generated, data.tool, skillLevel, userId);
     return res.json({
       ...generated,
+      promptLogId: logId,
       provenance: 'openai',
+      ...(personalised ? { personalised: true } : {}),
       ...(truncationWarning ? { warning: truncationWarning } : {}),
       ...(guestInfo || {}),
     });
   } catch (error) {
     console.error('OpenAI generation failed:', error);
     const fallback = fallbackGenerate(data);
-    logPrompt(data.topic, fallback, data.tool, skillLevel, userId);
+    const logId = logPrompt(data.topic, fallback, data.tool, skillLevel, userId);
     return res.status(502).json({
       ...fallback,
+      promptLogId: logId,
       warning:
         truncationWarning || 'OpenAI generation failed. A local prompt was returned instead.',
       ...(guestInfo || {}),
@@ -2961,17 +3010,29 @@ app.post('/api/diagnose', generateLimiter, (req, res) => {
   res.json({ problems, improvedPrompt });
 });
 
-app.post('/api/rate', (req, res) => {
-  const id = parseInt(req.body?.id || 0, 10);
+const rateLimiter = makeRateLimiter(60 * 1000, 30); // 30 ratings/min per IP
+app.post('/api/rate', rateLimiter, (req, res) => {
+  const id = parseInt(req.body?.id, 10);
   const rating = cleanText(req.body?.rating, 20);
   if (!id || !['good', 'bad'].includes(rating))
     return res.status(400).json({ error: 'Invalid rating.' });
-  try {
-    db.prepare('UPDATE prompt_logs SET rating = ? WHERE id = ?').run(rating, id);
-    res.json({ ok: true });
-  } catch {
-    res.status(500).json({ error: 'Could not save rating.' });
+
+  // For authenticated users verify ownership — prevents cross-user rating
+  const auth = req.headers.authorization || '';
+  if (auth.startsWith('Bearer ')) {
+    let userId = null;
+    try {
+      userId = jwt.verify(auth.slice(7), JWT_SECRET).userId;
+    } catch {
+      return res.status(401).json({ error: 'Session expired.' });
+    }
+    const log = db.prepare('SELECT user_id FROM prompt_logs WHERE id = ?').get(id);
+    if (!log) return res.status(404).json({ error: 'Prompt not found.' });
+    if (log.user_id !== userId) return res.status(403).json({ error: 'Not your prompt.' });
   }
+
+  db.prepare('UPDATE prompt_logs SET rating = ? WHERE id = ?').run(rating, id);
+  res.json({ ok: true });
 });
 
 app.post('/api/adapt', generateLimiter, (req, res) => {

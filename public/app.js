@@ -2272,6 +2272,18 @@ function App() {
         current.map(chat => (chat.id === currentChatId ? { ...chat, rating } : chat))
       );
     }
+    // Send to server — non-blocking, silent on failure
+    const logId = result?.promptLogId;
+    if (session?.token && logId) {
+      fetch(apiUrl('/api/rate'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
+        },
+        body: JSON.stringify({ id: logId, rating }),
+      }).catch(() => {});
+    }
   }
 
   async function runDiagnosis() {
@@ -3200,6 +3212,9 @@ function App() {
                   ),
                   provenanceBadge
                     ? e('span', { className: 'provenance-badge' }, provenanceBadge)
+                    : null,
+                  result.personalised
+                    ? e('span', { className: 'personalised-badge' }, 'Personalised ✦')
                     : null
                 ),
                 e(
@@ -3342,7 +3357,7 @@ function App() {
                   ? e(
                       'span',
                       { className: 'rating-msg' },
-                      '✓ Great — keep refining prompts to stay sharp.'
+                      '✓ Noted — your next prompt will be better tailored.'
                     )
                   : null,
                 resultRating === 'bad'
