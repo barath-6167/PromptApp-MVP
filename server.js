@@ -166,6 +166,12 @@ try {
 } catch {
   /* column already exists */
 }
+try {
+  // COPPA: store adult-confirmation flag; default 1 for accounts predating this column
+  db.exec('ALTER TABLE users ADD COLUMN is_adult INTEGER NOT NULL DEFAULT 1');
+} catch {
+  /* column already exists */
+}
 
 // Feedback table — structured storage for analysis
 db.exec(`
@@ -2577,6 +2583,7 @@ app.post('/api/auth/register', signupLimiter, async (req, res) => {
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const termsAccepted = Boolean(req.body?.termsAccepted);
   const marketingOptIn = Boolean(req.body?.marketingOptIn);
+  const birthYear = parseInt(req.body?.birthYear, 10);
 
   if (!isValidEmail(email)) return res.status(400).json({ error: 'Enter a valid email.' });
   if (!name || name.length < 2) return res.status(400).json({ error: 'Enter your name.' });
@@ -2584,6 +2591,10 @@ app.post('/api/auth/register', signupLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Password must be at least 8 characters.' });
   if (!termsAccepted)
     return res.status(400).json({ error: 'You must agree to the Terms and Privacy Policy.' });
+  // COPPA: hard 13+ age gate — validate before any data is stored
+  const currentYear = new Date().getFullYear();
+  if (!birthYear || birthYear < 1900 || currentYear - birthYear < 13)
+    return res.status(403).json({ error: 'You must be 13 or older to create an account.' });
 
   const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
   if (existing)
@@ -2596,7 +2607,7 @@ app.post('/api/auth/register', signupLimiter, async (req, res) => {
   const unsubscribeToken = require('crypto').randomBytes(24).toString('hex');
   const result = db
     .prepare(
-      'INSERT INTO users (email, name, password_hash, terms_accepted, marketing_opt_in, created_at, unsubscribe_token) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO users (email, name, password_hash, terms_accepted, marketing_opt_in, is_adult, created_at, unsubscribe_token) VALUES (?, ?, ?, ?, ?, 1, ?, ?)'
     )
     .run(
       email,
@@ -3045,10 +3056,16 @@ app.post('/api/auth/firebase', signupLimiter, async (req, res) => {
 
   let user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
   if (!user) {
+    // COPPA: validate age before creating account from social login
+    const birthYear = parseInt(req.body?.birthYear, 10);
+    const currentYear = new Date().getFullYear();
+    if (!birthYear || birthYear < 1900 || currentYear - birthYear < 13)
+      return res.status(403).json({ error: 'You must be 13 or older to create an account.' });
+
     const unsubscribeToken = require('crypto').randomBytes(24).toString('hex');
     const ins = db
       .prepare(
-        'INSERT INTO users (email, name, password_hash, auth_provider, terms_accepted, marketing_opt_in, created_at, unsubscribe_token) VALUES (?, ?, ?, ?, 1, 0, ?, ?)'
+        'INSERT INTO users (email, name, password_hash, auth_provider, terms_accepted, marketing_opt_in, is_adult, created_at, unsubscribe_token) VALUES (?, ?, ?, ?, 1, 0, 1, ?, ?)'
       )
       .run(email, name, '', provider, new Date().toISOString(), unsubscribeToken);
     user = db.prepare('SELECT * FROM users WHERE id = ?').get(ins.lastInsertRowid);
@@ -3062,6 +3079,30 @@ app.post('/api/auth/firebase', signupLimiter, async (req, res) => {
     token,
     user: { email: user.email, name: user.name, marketingOptIn: Boolean(user.marketing_opt_in) },
   });
+});
+
+// ── GDPR/CCPA: permanent account + data deletion ─────────────────
+const accountDeleteLimiter = makeRateLimiter(60 * 1000, 3); // 3 attempts/min per IP
+app.delete('/api/account', accountDeleteLimiter, (req, res) => {
+  const auth = req.headers.authorization || '';
+  if (!auth.startsWith('Bearer ')) return res.status(401).json({ error: 'Unauthorized.' });
+  let payload;
+  try {
+    payload = jwt.verify(auth.slice(7), JWT_SECRET);
+  } catch {
+    return res.status(401).json({ error: 'Session expired.' });
+  }
+  const user = db.prepare('SELECT id, email FROM users WHERE id = ?').get(payload.userId);
+  if (!user) return res.status(404).json({ error: 'Account not found.' });
+
+  // Cascading hard delete — irreversible, no grace window (GDPR Art. 17 "without undue delay")
+  db.transaction(() => {
+    db.prepare('DELETE FROM prompt_logs WHERE user_id = ?').run(user.id);
+    db.prepare('DELETE FROM feedback WHERE email = ?').run(user.email);
+    db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
+  })();
+
+  res.json({ ok: true });
 });
 
 // ── Global error handler — never leak stack traces to clients ────
