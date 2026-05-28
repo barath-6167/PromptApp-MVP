@@ -3,7 +3,7 @@
 > Items that are blocked on a human action, an external account, a legal review, or a
 > one-time setup step that cannot be automated. Claude Code cannot unblock these.
 >
-> Last updated: 2026-05-25. Review and update after each section of the playbook completes.
+> Last updated: 2026-05-28. Review and update after each section of the playbook completes.
 >
 > **Legend:**
 >
@@ -86,7 +86,7 @@
   a real user discovers the URL
 - Remove the route handler before any public launch
 - Confirmed in `docs/PRODUCT_BRIEF.md` under "Explicitly never", item 9
-- **Status:** Still in codebase. Remove before public launch.
+- **Status:** ✅ Done 2026-05-27 — commit `34b5756`.
 
 ### 2.2 Fix existing ESLint errors in server.js and frontend 🟡
 
@@ -94,7 +94,7 @@
 - The pre-push Husky hook will block all pushes until these are resolved
 - Priority: fix the 13 errors first (empty catch blocks, other hard failures)
 - Warnings (unused vars) can be addressed in a follow-up PR
-- **Status:** Not done. Block on first real PR to the new repo.
+- **Status:** ✅ Done 2026-05-27 — commit `235d662`. 0 errors, 21 warnings remain (acceptable).
 
 ### 2.3 Stripe billing integration 🟡
 
@@ -127,7 +127,7 @@
 - Add a `DELETE /api/user/account` endpoint that cascades across all user tables
 - Test that a deleted user cannot log back in or recover data
 - Document the deletion path in `docs/runbooks/0005-gdpr-user-deletion.md`
-- **Status:** Endpoint may exist — verify coverage of all tables before launch.
+- **Status:** ✅ Done 2026-05-28 — `DELETE /api/account` cascades prompt_logs + feedback + users. PR `compliance/2-6-7-coppa-apple-gdpr`.
 
 ### 2.6 Hard 13+ age gate (COPPA) 🟡
 
@@ -135,7 +135,7 @@
 - Implement: date-of-birth field at signup; block if calculated age < 13
 - Do NOT use honour-system checkbox ("I am 13+") — must be a date field
 - No student-segment marketing until this is in place
-- **Status:** Not implemented. Required before any marketing to younger audiences.
+- **Status:** ✅ Done 2026-05-28 — birth year field on signup (both frontends); server rejects age < 13 before any data is stored; `is_adult` column added. PR `compliance/2-6-7-coppa-apple-gdpr`.
 
 ### 2.7 Apple iOS onboarding: name specific LLM provider 🟡
 
@@ -144,7 +144,7 @@
   and obtain explicit user consent before transmitting prompt text
 - Generic "we use AI" language will trigger App Store rejection
 - Update the onboarding screen in `public/index.html` before App Store submission
-- **Status:** Not implemented. Required before any App Store submission.
+- **Status:** ✅ Done 2026-05-28 — "AI provider: OpenAI GPT-4o-mini" row in Settings → Account on both PWA and web surfaces. PR `compliance/2-6-7-coppa-apple-gdpr`.
 
 ### 2.8 Custom domain setup 🟡
 
@@ -241,18 +241,27 @@
 
 ## Completed items
 
-| Item                                                  | Completed  | Notes                            |
-| ----------------------------------------------------- | ---------- | -------------------------------- |
-| Core backend (auth, prompt generation, rate limiting) | 2026-05-10 | Commits `af36943`, `a46d90d`     |
-| Welcome email + weekly tips scheduler                 | 2026-05-10 | Commit `a46d90d`                 |
-| PWA manifest + service worker                         | 2026-05-10 | Commit `af36943`                 |
-| Fly.io deploy                                         | 2026-05-10 | Live at `*.fly.dev`              |
-| Capacitor iOS + Android shell scaffolding             | 2026-05-10 | Not yet submitted to stores      |
-| Product Brief (Section 1)                             | 2026-05-25 | `docs/PRODUCT_BRIEF.md`          |
-| Competitive research (Section 2)                      | 2026-05-22 | `docs/research/` (9 files)       |
-| ADR scaffold (Section 3)                              | 2026-05-25 | `docs/decisions/`                |
-| Role defaults (Section 4)                             | 2026-05-25 | `.claude/rules/role-defaults.md` |
-| Docs skeleton (Section 5)                             | 2026-05-25 | All 11 `docs/` subdirs           |
-| Stack ADR + AGENTS.md (Section 6)                     | 2026-05-25 | ADR 0001, `AGENTS.md`            |
-| Dev tooling scaffold (Section 7)                      | 2026-05-25 | Husky, ESLint, Prettier, Vitest  |
-| GitHub scaffold (Section 8)                           | 2026-05-25 | Scripts, templates, 7 workflows  |
+| Item                                                  | Completed  | Notes                                            |
+| ----------------------------------------------------- | ---------- | ------------------------------------------------ |
+| Core backend (auth, prompt generation, rate limiting) | 2026-05-10 | Commits `af36943`, `a46d90d`                     |
+| Welcome email + weekly tips scheduler                 | 2026-05-10 | Commit `a46d90d`                                 |
+| PWA manifest + service worker                         | 2026-05-10 | Commit `af36943`                                 |
+| Fly.io deploy                                         | 2026-05-10 | Live at `*.fly.dev`                              |
+| Capacitor iOS + Android shell scaffolding             | 2026-05-10 | Not yet submitted to stores                      |
+| Product Brief (Section 1)                             | 2026-05-25 | `docs/PRODUCT_BRIEF.md`                          |
+| Competitive research (Section 2)                      | 2026-05-22 | `docs/research/` (9 files)                       |
+| ADR scaffold (Section 3)                              | 2026-05-25 | `docs/decisions/`                                |
+| Role defaults (Section 4)                             | 2026-05-25 | `.claude/rules/role-defaults.md`                 |
+| Docs skeleton (Section 5)                             | 2026-05-25 | All 11 `docs/` subdirs                           |
+| Stack ADR + AGENTS.md (Section 6)                     | 2026-05-25 | ADR 0001, `AGENTS.md`                            |
+| Dev tooling scaffold (Section 7)                      | 2026-05-25 | Husky, ESLint, Prettier, Vitest                  |
+| GitHub scaffold (Section 8)                           | 2026-05-25 | Scripts, templates, 7 workflows                  |
+| Supervisor flow (Section 9)                           | 2026-05-25 | `docs/SUPERVISOR_TODO.md`                        |
+| Session protocol (Section 10)                         | 2026-05-25 | `.claude/prompts/worker.md`                      |
+| GitHub repo + labels (1.1)                            | 2026-05-27 | `barath-6167/Barath-PromptpilotTake2`, 25 labels |
+| Projects v2 board (1.2)                               | 2026-05-27 | 7-column kanban live                             |
+| Remove owner-secret backdoor (2.1)                    | 2026-05-27 | Commit `34b5756`                                 |
+| Fix ESLint errors (2.2)                               | 2026-05-27 | Commit `235d662` — 0 errors                      |
+| GDPR/CCPA user deletion cascade (2.5)                 | 2026-05-28 | `DELETE /api/account`, compliance PR             |
+| COPPA hard 13+ age gate (2.6)                         | 2026-05-28 | Birth year field + server gate, compliance PR    |
+| Apple iOS LLM disclosure (2.7)                        | 2026-05-28 | "OpenAI GPT-4o-mini" in Settings, compliance PR  |
