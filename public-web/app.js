@@ -772,6 +772,22 @@ function settingRows(activeTab, settings, session, handlers) {
         value: 'Sign out',
         onClick: handlers.signOut,
       },
+      {
+        key: 'deleteAccount',
+        label: 'Delete account',
+        note: 'Permanently deletes your account and all data. This cannot be undone.',
+        type: 'action',
+        value: 'Delete account',
+        danger: true,
+        onClick: handlers.deleteAccount,
+      },
+      {
+        key: 'aiDisclosure',
+        label: 'AI provider',
+        note: 'Prompt improvements are powered by OpenAI GPT-4o-mini.',
+        type: 'readonly',
+        value: 'OpenAI GPT-4o-mini',
+      },
     ],
   };
   return rowsByTab[activeTab] || rowsByTab.general;
@@ -1195,6 +1211,7 @@ function App() {
     email: '',
     password: '',
     confirmPassword: '',
+    birthYear: '',
     termsAccepted: false,
     marketingOptIn: false,
   });
@@ -1411,6 +1428,13 @@ function App() {
       setAuthError('You must agree to the Terms and Privacy Policy.');
       return;
     }
+    if (authMode === 'create') {
+      const by = parseInt(authForm.birthYear, 10);
+      if (!by || new Date().getFullYear() - by < 13) {
+        setAuthError('You must be 13 or older to create an account.');
+        return;
+      }
+    }
 
     try {
       const endpoint = authMode === 'create' ? '/api/auth/register' : '/api/auth/login';
@@ -1420,6 +1444,7 @@ function App() {
               email,
               name,
               password,
+              birthYear: parseInt(authForm.birthYear, 10),
               termsAccepted: authForm.termsAccepted,
               marketingOptIn: authForm.marketingOptIn,
             }
@@ -1479,6 +1504,11 @@ function App() {
       setAuthError('Please accept the Terms and Privacy Policy to continue.');
       return;
     }
+    const by = parseInt(authForm.birthYear, 10);
+    if (!by || new Date().getFullYear() - by < 13) {
+      setAuthError('You must be 13 or older to create an account.');
+      return;
+    }
     if (!socialConfig?.providers?.google) {
       setAuthError('Google sign-in is not configured yet.');
       return;
@@ -1490,7 +1520,7 @@ function App() {
       const res = await fetch('/api/auth/firebase', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({ idToken, birthYear: by }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Google sign-in failed.');
@@ -1516,6 +1546,24 @@ function App() {
     setFollowUpCount(0);
     setIsRefiningChat(false);
     setCurrentChatId(null);
+  }
+
+  async function deleteAccount() {
+    if (!window.confirm('Permanently delete your account and all data? This cannot be undone.'))
+      return;
+    try {
+      const res = await fetch('/api/account', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${session.token}` },
+      });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(json.error || 'Could not delete account.');
+      }
+      signOut();
+    } catch (err) {
+      alert(err.message || 'Something went wrong. Please try again.');
+    }
   }
 
   function update(field, value) {
@@ -2039,6 +2087,16 @@ function App() {
                     autoComplete: 'email',
                     required: true,
                   }),
+                  e('input', {
+                    className: 'new-auth-input',
+                    type: 'number',
+                    placeholder: 'Year of birth (e.g. 1995)',
+                    value: authForm.birthYear,
+                    onChange: ev => setAuthForm(c => ({ ...c, birthYear: ev.target.value })),
+                    min: '1900',
+                    max: new Date().getFullYear().toString(),
+                    style: { marginBottom: '4px' },
+                  }),
                   e(
                     'div',
                     { className: 'new-terms-row' },
@@ -2231,7 +2289,7 @@ function App() {
           setActiveSettingsTab,
           appSettings,
           updateAppSetting,
-          { session, updateProfileName, clearLocalData, signOut },
+          { session, updateProfileName, clearLocalData, signOut, deleteAccount },
           closeAccountPage
         )
       : null,
