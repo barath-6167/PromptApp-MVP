@@ -1,5 +1,10 @@
 require('dotenv').config();
 
+const Sentry = require('@sentry/node');
+if (process.env.SENTRY_DSN) {
+  Sentry.init({ dsn: process.env.SENTRY_DSN, environment: process.env.NODE_ENV || 'development' });
+}
+
 const express = require('express');
 const fs = require('fs/promises');
 const path = require('path');
@@ -3220,6 +3225,7 @@ app.delete('/api/account', accountDeleteLimiter, (req, res) => {
 
 // ── Global error handler — never leak stack traces to clients ────
 app.use((err, req, res, next) => {
+  if (process.env.SENTRY_DSN) Sentry.captureException(err);
   console.error('[server error]', err.message);
   res.status(500).json({ error: 'Something went wrong. Please try again.' });
 });
