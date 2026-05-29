@@ -3320,6 +3320,57 @@ app.get('/api/progress', makeRateLimiter(60 * 1000, 20), (req, res) => {
     }
   }
 
+  // ── Voice profile ──────────────────────────────────────────────
+  const intentRow = db
+    .prepare(
+      "SELECT intent, COUNT(*) as n FROM prompt_logs WHERE user_id = ? AND intent IS NOT NULL AND intent != '' GROUP BY intent ORDER BY n DESC LIMIT 1"
+    )
+    .get(userId);
+
+  const tagRows = db
+    .prepare(
+      "SELECT tags FROM prompt_logs WHERE user_id = ? AND tags IS NOT NULL AND tags != '' LIMIT 200"
+    )
+    .all(userId);
+  const tagCount = {};
+  for (const row of tagRows) {
+    for (const tag of row.tags.split(',')) {
+      const t = tag.trim().toLowerCase();
+      if (t) tagCount[t] = (tagCount[t] || 0) + 1;
+    }
+  }
+  const topTags = Object.entries(tagCount)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(e => e[0]);
+
+  const toolRow = db
+    .prepare(
+      'SELECT tool, COUNT(*) as n FROM prompt_logs WHERE user_id = ? AND tool IS NOT NULL GROUP BY tool ORDER BY n DESC LIMIT 1'
+    )
+    .get(userId);
+
+  const wordRow = db
+    .prepare(
+      'SELECT ROUND(AVG(LENGTH(raw_prompt) / 5.0)) as avg FROM prompt_logs WHERE user_id = ? AND raw_prompt IS NOT NULL AND LENGTH(raw_prompt) > 10'
+    )
+    .get(userId);
+
+  const allScores = db
+    .prepare(
+      'SELECT quality_score FROM prompt_logs WHERE user_id = ? AND quality_score > 0 ORDER BY created_at ASC'
+    )
+    .all(userId)
+    .map(r => r.quality_score);
+  let qualityTrend = 'new';
+  if (allScores.length >= 5) {
+    const half = Math.floor(allScores.length / 2);
+    const olderAvg = allScores.slice(0, half).reduce((a, b) => a + b, 0) / half;
+    const newerAvg = allScores.slice(half).reduce((a, b) => a + b, 0) / (allScores.length - half);
+    qualityTrend =
+      newerAvg > olderAvg + 5 ? 'improving' : newerAvg < olderAvg - 5 ? 'declining' : 'consistent';
+  }
+
   res.json({
     streak,
     totalPrompts: totals.total || 0,
@@ -3328,6 +3379,13 @@ app.get('/api/progress', makeRateLimiter(60 * 1000, 20), (req, res) => {
     bestScore: totals.bestScore || 0,
     goodRatings,
     dailyScores,
+    profile: {
+      dominantIntent: intentRow?.intent || null,
+      topTags,
+      favoredTool: toolRow?.tool || null,
+      avgInputWords: wordRow?.avg ? Math.round(wordRow.avg) : 0,
+      qualityTrend,
+    },
   });
 });
 

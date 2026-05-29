@@ -3825,6 +3825,89 @@ function App() {
                       { className: 'progress-nudge' },
                       `👍 ${progressData.goodRatings} prompt${progressData.goodRatings === 1 ? '' : 's'} rated helpful`
                     )
+                  : null,
+                progressData.profile &&
+                  (progressData.profile.dominantIntent ||
+                    (progressData.profile.topTags && progressData.profile.topTags.length > 0) ||
+                    progressData.profile.favoredTool)
+                  ? e(
+                      'div',
+                      { className: 'voice-profile-card' },
+                      e('h3', { className: 'voice-profile-heading' }, 'Your Prompt Style'),
+                      progressData.profile.dominantIntent
+                        ? e(
+                            'div',
+                            { className: 'voice-profile-row' },
+                            e('span', { className: 'voice-profile-label' }, 'Intent'),
+                            e(
+                              'span',
+                              { className: 'voice-profile-value' },
+                              progressData.profile.dominantIntent
+                            )
+                          )
+                        : null,
+                      progressData.profile.topTags && progressData.profile.topTags.length > 0
+                        ? e(
+                            'div',
+                            { className: 'voice-profile-row' },
+                            e('span', { className: 'voice-profile-label' }, 'Top topics'),
+                            e(
+                              'div',
+                              { className: 'voice-profile-tags' },
+                              progressData.profile.topTags.map(function (tag) {
+                                return e('span', { key: tag, className: 'voice-profile-tag' }, tag);
+                              })
+                            )
+                          )
+                        : null,
+                      progressData.profile.favoredTool
+                        ? e(
+                            'div',
+                            { className: 'voice-profile-row' },
+                            e('span', { className: 'voice-profile-label' }, 'Favourite AI'),
+                            e(
+                              'span',
+                              { className: 'voice-profile-value' },
+                              (aiTools.find(function (t) {
+                                return t[0] === progressData.profile.favoredTool;
+                              }) || ['', progressData.profile.favoredTool])[1]
+                            )
+                          )
+                        : null,
+                      progressData.profile.avgInputWords > 0
+                        ? e(
+                            'div',
+                            { className: 'voice-profile-row' },
+                            e('span', { className: 'voice-profile-label' }, 'Typical length'),
+                            e(
+                              'span',
+                              { className: 'voice-profile-value' },
+                              `${progressData.profile.avgInputWords} words`
+                            )
+                          )
+                        : null,
+                      progressData.profile.qualityTrend &&
+                        progressData.profile.qualityTrend !== 'new'
+                        ? e(
+                            'div',
+                            { className: 'voice-profile-row' },
+                            e('span', { className: 'voice-profile-label' }, 'Quality trend'),
+                            e(
+                              'span',
+                              {
+                                className:
+                                  'voice-profile-trend voice-profile-trend--' +
+                                  progressData.profile.qualityTrend,
+                              },
+                              progressData.profile.qualityTrend === 'improving'
+                                ? '↗ Improving'
+                                : progressData.profile.qualityTrend === 'declining'
+                                  ? '↘ Declining'
+                                  : '→ Consistent'
+                            )
+                          )
+                        : null
+                    )
                   : null
               )
             : null,
