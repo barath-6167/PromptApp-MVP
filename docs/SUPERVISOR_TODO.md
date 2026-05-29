@@ -241,29 +241,30 @@
 
 ## Completed items
 
-| Item                                                  | Completed  | Notes                                                                               |
-| ----------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------- |
-| Core backend (auth, prompt generation, rate limiting) | 2026-05-10 | Commits `af36943`, `a46d90d`                                                        |
-| Welcome email + weekly tips scheduler                 | 2026-05-10 | Commit `a46d90d`                                                                    |
-| PWA manifest + service worker                         | 2026-05-10 | Commit `af36943`                                                                    |
-| Fly.io deploy                                         | 2026-05-10 | Live at `*.fly.dev`                                                                 |
-| Capacitor iOS + Android shell scaffolding             | 2026-05-10 | Not yet submitted to stores                                                         |
-| Product Brief (Section 1)                             | 2026-05-25 | `docs/PRODUCT_BRIEF.md`                                                             |
-| Competitive research (Section 2)                      | 2026-05-22 | `docs/research/` (9 files)                                                          |
-| ADR scaffold (Section 3)                              | 2026-05-25 | `docs/decisions/`                                                                   |
-| Role defaults (Section 4)                             | 2026-05-25 | `.claude/rules/role-defaults.md`                                                    |
-| Docs skeleton (Section 5)                             | 2026-05-25 | All 11 `docs/` subdirs                                                              |
-| Stack ADR + AGENTS.md (Section 6)                     | 2026-05-25 | ADR 0001, `AGENTS.md`                                                               |
-| Dev tooling scaffold (Section 7)                      | 2026-05-25 | Husky, ESLint, Prettier, Vitest                                                     |
-| GitHub scaffold (Section 8)                           | 2026-05-25 | Scripts, templates, 7 workflows                                                     |
-| Supervisor flow (Section 9)                           | 2026-05-25 | `docs/SUPERVISOR_TODO.md`                                                           |
-| Session protocol (Section 10)                         | 2026-05-25 | `.claude/prompts/worker.md`                                                         |
-| GitHub repo + labels (1.1)                            | 2026-05-27 | `barath-6167/Barath-PromptpilotTake2`, 25 labels                                    |
-| Projects v2 board (1.2)                               | 2026-05-27 | 7-column kanban live                                                                |
-| Remove owner-secret backdoor (2.1)                    | 2026-05-27 | Commit `34b5756`                                                                    |
-| Fix ESLint errors (2.2)                               | 2026-05-27 | Commit `235d662` — 0 errors                                                         |
-| GDPR/CCPA user deletion cascade (2.5)                 | 2026-05-28 | `DELETE /api/account`, compliance PR                                                |
-| COPPA hard 13+ age gate (2.6)                         | 2026-05-28 | Birth year field + server gate, compliance PR                                       |
-| Apple iOS LLM disclosure (2.7)                        | 2026-05-28 | "OpenAI GPT-4o-mini" in Settings, compliance PR                                     |
-| Personalisation feedback loop (Moat 2, backlog #3)    | 2026-05-28 | `/api/rate` + hint injection + "Personalised ✦" badge, spec `docs/specs/0001`       |
-| Improvement explanation (Moat 2, backlog #4)          | 2026-05-28 | `changes` + `originalInput` fields, "What we improved" card, spec `docs/specs/0002` |
+| Item                                                   | Completed  | Notes                                                                                |
+| ------------------------------------------------------ | ---------- | ------------------------------------------------------------------------------------ |
+| Core backend (auth, prompt generation, rate limiting)  | 2026-05-10 | Commits `af36943`, `a46d90d`                                                         |
+| Welcome email + weekly tips scheduler                  | 2026-05-10 | Commit `a46d90d`                                                                     |
+| PWA manifest + service worker                          | 2026-05-10 | Commit `af36943`                                                                     |
+| Fly.io deploy                                          | 2026-05-10 | Live at `*.fly.dev`                                                                  |
+| Capacitor iOS + Android shell scaffolding              | 2026-05-10 | Not yet submitted to stores                                                          |
+| Product Brief (Section 1)                              | 2026-05-25 | `docs/PRODUCT_BRIEF.md`                                                              |
+| Competitive research (Section 2)                       | 2026-05-22 | `docs/research/` (9 files)                                                           |
+| ADR scaffold (Section 3)                               | 2026-05-25 | `docs/decisions/`                                                                    |
+| Role defaults (Section 4)                              | 2026-05-25 | `.claude/rules/role-defaults.md`                                                     |
+| Docs skeleton (Section 5)                              | 2026-05-25 | All 11 `docs/` subdirs                                                               |
+| Stack ADR + AGENTS.md (Section 6)                      | 2026-05-25 | ADR 0001, `AGENTS.md`                                                                |
+| Dev tooling scaffold (Section 7)                       | 2026-05-25 | Husky, ESLint, Prettier, Vitest                                                      |
+| GitHub scaffold (Section 8)                            | 2026-05-25 | Scripts, templates, 7 workflows                                                      |
+| Supervisor flow (Section 9)                            | 2026-05-25 | `docs/SUPERVISOR_TODO.md`                                                            |
+| Session protocol (Section 10)                          | 2026-05-25 | `.claude/prompts/worker.md`                                                          |
+| GitHub repo + labels (1.1)                             | 2026-05-27 | `barath-6167/Barath-PromptpilotTake2`, 25 labels                                     |
+| Projects v2 board (1.2)                                | 2026-05-27 | 7-column kanban live                                                                 |
+| Remove owner-secret backdoor (2.1)                     | 2026-05-27 | Commit `34b5756`                                                                     |
+| Fix ESLint errors (2.2)                                | 2026-05-27 | Commit `235d662` — 0 errors                                                          |
+| GDPR/CCPA user deletion cascade (2.5)                  | 2026-05-28 | `DELETE /api/account`, compliance PR                                                 |
+| COPPA hard 13+ age gate (2.6)                          | 2026-05-28 | Birth year field + server gate, compliance PR                                        |
+| Apple iOS LLM disclosure (2.7)                         | 2026-05-28 | "OpenAI GPT-4o-mini" in Settings, compliance PR                                      |
+| Personalisation feedback loop (Moat 2, backlog #3)     | 2026-05-28 | `/api/rate` + hint injection + "Personalised ✦" badge, spec `docs/specs/0001`        |
+| Improvement explanation (Moat 2, backlog #4)           | 2026-05-28 | `changes` + `originalInput` fields, "What we improved" card, spec `docs/specs/0002`  |
+| Voice profile from prompt history (Moat 2, backlog #9) | 2026-05-29 | `profile` block in `/api/progress`, "Your Prompt Style" card, spec `docs/specs/0003` |
