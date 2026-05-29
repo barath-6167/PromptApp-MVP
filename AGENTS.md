@@ -191,9 +191,9 @@ Full procedure: `docs/runbooks/0001-deploy-to-fly.md` (to be written).
 
 - [ ] Remove owner-secret backdoor (`/?k=<OWNER_SECRET>`) from `server.js`
 - [x] Upgrade Node 20 → Node 22 LTS (done 2026-05-28, ADR 0002)
-- [ ] Add GDPR deletion cascade for all user-linked tables
-- [ ] Add hard 13+ age gate (COPPA)
-- [ ] Update onboarding to name "OpenAI GPT-4o" specifically (Apple iOS 5.1.2(i))
+- [x] Add GDPR deletion cascade for all user-linked tables (done 2026-05-28)
+- [x] Add hard 13+ age gate (COPPA) (done 2026-05-28)
+- [x] Update onboarding to name "OpenAI GPT-4o-mini" specifically (Apple iOS 5.1.2(i)) (done 2026-05-28)
 - [ ] Integrate Stripe billing (currently deferred — tracked in `docs/SUPERVISOR_TODO.md`)
 - [ ] Upgrade email provider from Gmail App Password to SendGrid/Postmark
 
