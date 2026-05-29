@@ -2960,7 +2960,7 @@ app.post('/api/generate', generateLimiter, async (req, res) => {
       ...fallback,
       promptLogId: logId,
       originalInput: data.topic,
-      ...(truncationWarning ? { warning: truncationWarning } : {}),
+      warning: 'AI is temporarily unavailable. A structured template was returned instead.',
       ...(guestInfo || {}),
     });
   }
