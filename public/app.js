@@ -1626,7 +1626,7 @@ function App() {
     email: '',
     password: '',
     confirmPassword: '',
-    birthYear: '',
+    birthDate: '',
     termsAccepted: false,
     marketingOptIn: false,
   });
@@ -1895,8 +1895,12 @@ function App() {
       return;
     }
     if (authMode === 'create') {
-      const by = parseInt(authForm.birthYear, 10);
-      if (!by || new Date().getFullYear() - by < 13) {
+      const dob = new Date(authForm.birthDate);
+      const today = new Date();
+      let age = today.getFullYear() - dob.getFullYear();
+      const m = today.getMonth() - dob.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < dob.getDate())) age--;
+      if (!authForm.birthDate || isNaN(dob.getTime()) || age < 13) {
         setAuthError('You must be 13 or older to create an account.');
         return;
       }
@@ -1910,7 +1914,7 @@ function App() {
               email,
               name,
               password,
-              birthYear: parseInt(authForm.birthYear, 10),
+              birthDate: authForm.birthDate,
               termsAccepted: authForm.termsAccepted,
               marketingOptIn: authForm.marketingOptIn,
             }
@@ -1970,8 +1974,12 @@ function App() {
       setAuthError('Please accept the Terms and Privacy Policy to continue.');
       return;
     }
-    const by = parseInt(authForm.birthYear, 10);
-    if (!by || new Date().getFullYear() - by < 13) {
+    const dob = new Date(authForm.birthDate);
+    const todayG = new Date();
+    let ageG = todayG.getFullYear() - dob.getFullYear();
+    const mG = todayG.getMonth() - dob.getMonth();
+    if (mG < 0 || (mG === 0 && todayG.getDate() < dob.getDate())) ageG--;
+    if (!authForm.birthDate || isNaN(dob.getTime()) || ageG < 13) {
       setAuthError('You must be 13 or older to create an account.');
       return;
     }
@@ -1986,7 +1994,7 @@ function App() {
       const res = await fetch(apiUrl('/api/auth/firebase'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken, birthYear: by }),
+        body: JSON.stringify({ idToken, birthDate: authForm.birthDate }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Google sign-in failed.');
@@ -2626,12 +2634,14 @@ function App() {
                   }),
                   e('input', {
                     className: 'new-auth-input',
-                    type: 'number',
-                    placeholder: 'Year of birth (e.g. 1995)',
-                    value: authForm.birthYear,
-                    onChange: ev => setAuthForm(c => ({ ...c, birthYear: ev.target.value })),
-                    min: '1900',
-                    max: new Date().getFullYear().toString(),
+                    type: 'date',
+                    placeholder: 'Date of birth',
+                    value: authForm.birthDate,
+                    onChange: ev => setAuthForm(c => ({ ...c, birthDate: ev.target.value })),
+                    min: '1900-01-01',
+                    max: new Date(new Date().setFullYear(new Date().getFullYear() - 13))
+                      .toISOString()
+                      .split('T')[0],
                     style: { marginBottom: '4px' },
                   }),
                   e(

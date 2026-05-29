@@ -2677,7 +2677,7 @@ app.post('/api/auth/register', signupLimiter, async (req, res) => {
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   const termsAccepted = Boolean(req.body?.termsAccepted);
   const marketingOptIn = Boolean(req.body?.marketingOptIn);
-  const birthYear = parseInt(req.body?.birthYear, 10);
+  const birthDate = req.body?.birthDate;
 
   if (!isValidEmail(email)) return res.status(400).json({ error: 'Enter a valid email.' });
   if (!name || name.length < 2) return res.status(400).json({ error: 'Enter your name.' });
@@ -2686,8 +2686,12 @@ app.post('/api/auth/register', signupLimiter, async (req, res) => {
   if (!termsAccepted)
     return res.status(400).json({ error: 'You must agree to the Terms and Privacy Policy.' });
   // COPPA: hard 13+ age gate — validate before any data is stored
-  const currentYear = new Date().getFullYear();
-  if (!birthYear || birthYear < 1900 || currentYear - birthYear < 13)
+  const dob = new Date(birthDate);
+  const today = new Date();
+  let age = today.getFullYear() - dob.getFullYear();
+  const monthDiff = today.getMonth() - dob.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) age--;
+  if (!birthDate || isNaN(dob.getTime()) || age < 13)
     return res.status(403).json({ error: 'You must be 13 or older to create an account.' });
 
   const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
@@ -3175,9 +3179,13 @@ app.post('/api/auth/firebase', signupLimiter, async (req, res) => {
   let user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
   if (!user) {
     // COPPA: validate age before creating account from social login
-    const birthYear = parseInt(req.body?.birthYear, 10);
-    const currentYear = new Date().getFullYear();
-    if (!birthYear || birthYear < 1900 || currentYear - birthYear < 13)
+    const birthDate = req.body?.birthDate;
+    const dobS = new Date(birthDate);
+    const todayS = new Date();
+    let ageS = todayS.getFullYear() - dobS.getFullYear();
+    const mS = todayS.getMonth() - dobS.getMonth();
+    if (mS < 0 || (mS === 0 && todayS.getDate() < dobS.getDate())) ageS--;
+    if (!birthDate || isNaN(dobS.getTime()) || ageS < 13)
       return res.status(403).json({ error: 'You must be 13 or older to create an account.' });
 
     const unsubscribeToken = require('crypto').randomBytes(24).toString('hex');
