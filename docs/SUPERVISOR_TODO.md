@@ -73,7 +73,7 @@
   3. Verify better-sqlite3 builds on Node 22 (known issue with Node 24+ but Node 22 should work)
   4. Run `npm test` and `npm run lint` on Node 22 locally before deploying
   5. File an ADR for the upgrade: `docs/decisions/0002-upgrade-node-22.md`
-- **Status:** Not started. Target: Q2 2026.
+- **Status:** ✅ Done 2026-05-28 — `.nvmrc` → 22, `Dockerfile` → `node:22-slim`, `package.json` engines → `>=22`, ADR `docs/decisions/0002-upgrade-node-22.md` filed. One month overdue; deploy to Fly.io to complete.
 
 ---
 

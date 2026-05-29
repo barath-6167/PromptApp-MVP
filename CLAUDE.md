@@ -37,16 +37,16 @@
 Stack pinned in `docs/decisions/0001-stack-express-sqlite-vanilla-react.md`.
 Vendor advisories and pre-launch checklist in `AGENTS.md`.
 
-| Layer    | Technology                                                          |
-| -------- | ------------------------------------------------------------------- |
-| Runtime  | Node 20 LTS (upgrade to 22 by Q2 2026 — Node 20 EOL April 30, 2026) |
-| Backend  | Express 4 — monolithic `server.js`                                  |
-| Database | SQLite via better-sqlite3 — `/data/users.db`                        |
-| Auth     | Firebase Admin 13 + JWT + bcryptjs                                  |
-| AI       | OpenAI SDK 6.37 (no user-supplied API keys)                         |
-| Mobile   | Capacitor 8 + PWA (`public/`)                                       |
-| Hosting  | Fly.io single VM                                                    |
-| Frontend | Vanilla JS, CDN React 18, no bundler, no TypeScript                 |
+| Layer    | Technology                                                                        |
+| -------- | --------------------------------------------------------------------------------- |
+| Runtime  | Node 22 LTS (upgraded 2026-05-28 — ADR 0002; do NOT go to Node 24, see AGENTS.md) |
+| Backend  | Express 4 — monolithic `server.js`                                                |
+| Database | SQLite via better-sqlite3 — `/data/users.db`                                      |
+| Auth     | Firebase Admin 13 + JWT + bcryptjs                                                |
+| AI       | OpenAI SDK 6.37 (no user-supplied API keys)                                       |
+| Mobile   | Capacitor 8 + PWA (`public/`)                                                     |
+| Hosting  | Fly.io single VM                                                                  |
+| Frontend | Vanilla JS, CDN React 18, no bundler, no TypeScript                               |
 
 ## What NOT to build
 
