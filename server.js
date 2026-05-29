@@ -3247,6 +3247,90 @@ app.get('/api/prompts', (req, res) => {
   }
 });
 
+// ── User progress dashboard ─────────────────────────────────────
+app.get('/api/progress', makeRateLimiter(60 * 1000, 20), (req, res) => {
+  const auth = req.headers.authorization;
+  if (!auth?.startsWith('Bearer '))
+    return res.status(401).json({ error: 'Sign in to view your progress.' });
+  let userId;
+  try {
+    userId = jwt.verify(auth.slice(7), JWT_SECRET).userId;
+  } catch {
+    return res.status(401).json({ error: 'Session expired.' });
+  }
+
+  const dailyScores = db
+    .prepare(
+      `SELECT DATE(created_at) as date,
+              CAST(ROUND(AVG(quality_score)) AS INTEGER) as avg,
+              COUNT(*) as count
+       FROM prompt_logs
+       WHERE user_id = ? AND quality_score > 0
+         AND created_at >= DATE('now', '-30 days')
+       GROUP BY DATE(created_at)
+       ORDER BY date ASC`
+    )
+    .all(userId);
+
+  const totals = db
+    .prepare(
+      `SELECT COUNT(*) as total,
+              CAST(ROUND(AVG(CASE WHEN quality_score > 0 THEN quality_score END)) AS INTEGER) as allTimeAvg,
+              MAX(quality_score) as bestScore
+       FROM prompt_logs WHERE user_id = ?`
+    )
+    .get(userId);
+
+  const goodRatings = db
+    .prepare("SELECT COUNT(*) as n FROM prompt_logs WHERE user_id = ? AND rating = 'good'")
+    .get(userId).n;
+
+  const weeklyAvg =
+    db
+      .prepare(
+        `SELECT CAST(ROUND(AVG(quality_score)) AS INTEGER) as avg
+         FROM prompt_logs
+         WHERE user_id = ? AND quality_score > 0
+           AND created_at >= DATE('now', '-7 days')`
+      )
+      .get(userId).avg || 0;
+
+  // Streak: consecutive days with at least one prompt
+  const allDates = db
+    .prepare(
+      'SELECT DISTINCT DATE(created_at) as d FROM prompt_logs WHERE user_id = ? ORDER BY d DESC'
+    )
+    .all(userId)
+    .map(r => r.d);
+
+  let streak = 0;
+  if (allDates.length) {
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    let checkDate = allDates[0] === today ? today : allDates[0] === yesterday ? yesterday : null;
+    if (checkDate) {
+      for (const d of allDates) {
+        if (d === checkDate) {
+          streak++;
+          checkDate = new Date(new Date(checkDate + 'T12:00:00Z').getTime() - 86400000)
+            .toISOString()
+            .slice(0, 10);
+        } else break;
+      }
+    }
+  }
+
+  res.json({
+    streak,
+    totalPrompts: totals.total || 0,
+    weeklyAvg,
+    allTimeAvg: totals.allTimeAvg || 0,
+    bestScore: totals.bestScore || 0,
+    goodRatings,
+    dailyScores,
+  });
+});
+
 // ── One-click email unsubscribe ───────────────────────────────────
 app.get('/api/auth/unsubscribe', (req, res) => {
   const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
