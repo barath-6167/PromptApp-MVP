@@ -3368,6 +3368,33 @@ function App() {
                     )
                   : null
               ),
+              result.changes?.length
+                ? e(
+                    'div',
+                    { className: 'improvement-card' },
+                    e('h3', { className: 'improvement-heading' }, 'What we improved'),
+                    e(
+                      'ul',
+                      { className: 'improvement-list' },
+                      result.changes.map(item =>
+                        e(
+                          'li',
+                          { key: item, className: 'improvement-item' },
+                          e('span', { className: 'improvement-bullet' }, '✦'),
+                          item
+                        )
+                      )
+                    ),
+                    result.originalInput
+                      ? e(
+                          'div',
+                          { className: 'original-input-box' },
+                          e('span', { className: 'original-input-label' }, 'Your original:'),
+                          e('span', { className: 'original-input-text' }, result.originalInput)
+                        )
+                      : null
+                  )
+                : null,
               result.whyItWorks?.length
                 ? e(
                     React.Fragment,

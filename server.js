@@ -440,6 +440,7 @@ const responseSchema = {
     'trustPrompt',
     'missingInfoQuestions',
     'whyItWorks',
+    'changes',
     'verificationPlan',
     'redFlags',
     'qualityScore',
@@ -464,6 +465,12 @@ const responseSchema = {
       items: { type: 'string' },
       minItems: 3,
       maxItems: 6,
+    },
+    changes: {
+      type: 'array',
+      items: { type: 'string' },
+      minItems: 2,
+      maxItems: 5,
     },
     verificationPlan: {
       type: 'array',
@@ -1356,6 +1363,7 @@ function cleanGeneratedPrompts(result) {
     suggestedAIMode: normalizeOutputWording(result.suggestedAIMode || ''),
     missingInfoQuestions: cleanStringList(result.missingInfoQuestions),
     whyItWorks: cleanStringList(result.whyItWorks),
+    changes: cleanStringList(result.changes),
     verificationPlan: cleanStringList(result.verificationPlan),
     redFlags: cleanStringList(result.redFlags),
     tags: cleanTags(result.tags),
@@ -2313,6 +2321,41 @@ function dynamicRedFlags(data) {
   return flags.slice(0, 4);
 }
 
+function dynamicChanges(data) {
+  const snippet = data.topic.length > 50 ? `${data.topic.slice(0, 47)}...` : data.topic;
+  const lines = [];
+  lines.push(
+    `Added expert role framing — gives the AI a specific perspective instead of answering as a generic assistant`
+  );
+  lines.push(
+    `Restructured "${snippet}" into numbered deliverables — the AI now knows exactly what to produce and in what order`
+  );
+  if (data.audience && data.audience !== 'general')
+    lines.push(
+      `Specified audience as "${data.audience}" — depth, tone, and vocabulary are calibrated for the right reader`
+    );
+  if (data.tone)
+    lines.push(`Applied "${data.tone}" tone — the response register matches the context`);
+  if (data.outputFormat && data.outputFormat !== 'prose')
+    lines.push(
+      `Set output format to "${data.outputFormat}" — eliminates ambiguity about how the answer should be structured`
+    );
+  if (data.hasUserContext)
+    lines.push(
+      'Embedded your additional context directly into the prompt — the AI starts from your situation rather than guessing'
+    );
+  if (data.tool !== 'any-ai')
+    lines.push(
+      `Applied ${AI_TOOLS[data.tool].label}-specific syntax — uses the prompt structure that gets the best response from that tool`
+    );
+  if (data.highStakes)
+    lines.push(
+      'Added professional-review guardrail — ensures the AI defers appropriately on licensed advice'
+    );
+  lines.push('Added output verification rules — reduces hallucination and keeps the AI on task');
+  return lines.slice(0, 5);
+}
+
 function promptPackageIssues(result, data) {
   const issues = [];
   const videoRequest = isVideoPromptRequestText(data.topic);
@@ -2361,6 +2404,8 @@ function promptPackageIssues(result, data) {
     issues.push('missingInfoQuestions is not an array');
   if (!Array.isArray(result?.whyItWorks) || result.whyItWorks.length < 3)
     issues.push('whyItWorks is incomplete');
+  if (!Array.isArray(result?.changes) || result.changes.length < 2)
+    issues.push('changes is incomplete');
   if (
     !Number.isInteger(result?.qualityScore) ||
     result.qualityScore < 0 ||
@@ -2397,6 +2442,7 @@ function fallbackGenerate(data) {
     trustPrompt: buildTrustPrompt(data),
     missingInfoQuestions: missingQuestions(checklist, data),
     whyItWorks: dynamicWhyItWorks(data),
+    changes: dynamicChanges(data),
     verificationPlan: dynamicVerificationPlan(data),
     redFlags: dynamicRedFlags(data),
     qualityScore,
@@ -2540,6 +2586,8 @@ async function generateWithOpenAI(data, personalisationHint = '') {
     personalisationHint,
     '',
     'The whyItWorks, verificationPlan, and redFlags must be specific to the actual topic — not generic filler that could apply to any request.',
+    '━━━ CHANGES FIELD ━━━',
+    'changes: list 2–5 specific structural edits you made to the user\'s original request. Each item must name what was vague, missing, or weak in the original AND what you added or changed. Format: "[Transformation] — [brief reason]". Example: "Added role framing (\'Act as a senior UX designer\') — sets the AI\'s expertise level and response tone". Be concrete — do NOT write generic filler like "improved clarity" or "added specificity".',
     'Return only JSON matching the provided schema.',
   ]
     .filter(Boolean)
@@ -2906,6 +2954,7 @@ app.post('/api/generate', generateLimiter, async (req, res) => {
     return res.json({
       ...fallback,
       promptLogId: logId,
+      originalInput: data.topic,
       ...(truncationWarning ? { warning: truncationWarning } : {}),
       ...(guestInfo || {}),
     });
@@ -2920,6 +2969,7 @@ app.post('/api/generate', generateLimiter, async (req, res) => {
       return res.json({
         ...fallback,
         promptLogId: logId,
+        originalInput: data.topic,
         warning:
           truncationWarning ||
           'OpenAI output did not pass PromptPilot quality checks, so a local prompt was returned.',
@@ -2930,6 +2980,7 @@ app.post('/api/generate', generateLimiter, async (req, res) => {
     return res.json({
       ...generated,
       promptLogId: logId,
+      originalInput: data.topic,
       provenance: 'openai',
       ...(personalised ? { personalised: true } : {}),
       ...(truncationWarning ? { warning: truncationWarning } : {}),
@@ -2942,6 +2993,7 @@ app.post('/api/generate', generateLimiter, async (req, res) => {
     return res.status(502).json({
       ...fallback,
       promptLogId: logId,
+      originalInput: data.topic,
       warning:
         truncationWarning || 'OpenAI generation failed. A local prompt was returned instead.',
       ...(guestInfo || {}),
