@@ -8,6 +8,8 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Install dependencies first (cached unless package files change)
+# HUSKY=0 prevents the prepare script from trying to install git hooks in Docker
+ENV HUSKY=0
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
