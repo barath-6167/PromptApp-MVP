@@ -1579,7 +1579,7 @@ function Sidebar({
                   },
                 },
                 e('span', { className: 'sidebar-row-icon' }, '→'),
-                ' Sign out'
+                session && session.demo ? ' Sign in' : ' Sign out'
               )
             )
           : null,

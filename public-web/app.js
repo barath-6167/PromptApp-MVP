@@ -2547,7 +2547,7 @@ function App() {
                 e(
                   'button',
                   { type: 'button', className: 'mini-ghost', onClick: signOut },
-                  'Sign out'
+                  session.demo ? 'Sign in' : 'Sign out'
                 )
               )
             : null
