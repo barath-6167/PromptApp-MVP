@@ -8,10 +8,11 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 # Install dependencies first (cached unless package files change)
-# HUSKY=0 prevents the prepare script from trying to install git hooks in Docker
+# Drop the prepare script so npm ci never tries to run husky (a devDependency
+# that isn't installed when --omit=dev is used).
 ENV HUSKY=0
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm pkg delete scripts.prepare && npm ci --omit=dev
 
 # Copy application source (excludes everything in .dockerignore)
 COPY . .
