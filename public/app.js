@@ -276,6 +276,30 @@ function bumpStreak() {
   return updated;
 }
 
+/** @param {Array} dailyScores @param {number} [nDays] @returns {Array} */
+function buildChartDays(dailyScores, nDays) {
+  const n = nDays || 14;
+  const days = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+    const found = dailyScores.find(function (s) {
+      return s.date === d;
+    });
+    days.push(
+      found
+        ? { date: d, avg: found.avg, count: found.count, empty: false }
+        : { date: d, avg: 0, count: 0, empty: true }
+    );
+  }
+  return days;
+}
+
+/** @param {string} isoDate @returns {string} */
+function formatChartDate(isoDate) {
+  const d = new Date(isoDate + 'T12:00:00Z');
+  return ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'][d.getUTCDay()];
+}
+
 const defaultForm = {
   tool: 'any-ai',
   searchMode: 'normal',
@@ -1276,6 +1300,19 @@ function Sidebar({
             type: 'button',
             className: 'sidebar-row',
             onClick: function () {
+              goToSection('progress');
+              onClose();
+            },
+          },
+          e('span', { className: 'sidebar-row-icon' }, '📈'),
+          ' My Progress'
+        ),
+        e(
+          'button',
+          {
+            type: 'button',
+            className: 'sidebar-row',
+            onClick: function () {
               setHistoryExpanded(function (v) {
                 return !v;
               });
@@ -1672,6 +1709,8 @@ function App() {
   const [currentChatId, setCurrentChatId] = React.useState(null);
   const [streak, setStreak] = React.useState(() => loadStreak());
   const [resultRating, setResultRating] = React.useState(null);
+  const [progressData, setProgressData] = React.useState(null);
+  const [progressLoading, setProgressLoading] = React.useState(false);
   const [activeExampleCategory, setActiveExampleCategory] = React.useState('student');
   const [pasteHint, setPasteHint] = React.useState('');
   const [skillLevel, setSkillLevel] = React.useState('normal');
@@ -2169,10 +2208,26 @@ function App() {
     if (currentChatId === chatId) setCurrentChatId(null);
   }
 
+  async function fetchProgress() {
+    if (!session?.token) return;
+    setProgressLoading(true);
+    try {
+      const res = await fetch(apiUrl('/api/progress'), {
+        headers: { Authorization: `Bearer ${session.token}` },
+      });
+      if (res.ok) setProgressData(await res.json());
+    } catch {
+      /* silent */
+    } finally {
+      setProgressLoading(false);
+    }
+  }
+
   function goToSection(sectionId, event) {
     event?.preventDefault();
     setActiveSection(sectionId);
     document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (sectionId === 'progress' && !progressData) fetchProgress();
   }
 
   function openAccountPage(page, settingsTab = 'general') {
@@ -3667,6 +3722,114 @@ function App() {
               )
             )
           )
+        : null
+    ),
+    e(
+      'section',
+      { className: 'panel', id: 'progress' },
+      e('h2', null, 'My Progress'),
+      !session
+        ? e('p', { className: 'subtle' }, 'Sign in to track your prompt quality over time.')
+        : progressLoading
+          ? e('p', { className: 'subtle' }, 'Loading…')
+          : progressData
+            ? e(
+                React.Fragment,
+                null,
+                e(
+                  'div',
+                  { className: 'progress-stats' },
+                  e(
+                    'div',
+                    { className: 'progress-stat' },
+                    e(
+                      'div',
+                      { className: 'progress-stat-value' },
+                      progressData.streak > 0 ? `${progressData.streak} 🔥` : '—'
+                    ),
+                    e('div', { className: 'progress-stat-label' }, 'day streak')
+                  ),
+                  e(
+                    'div',
+                    { className: 'progress-stat' },
+                    e(
+                      'div',
+                      { className: 'progress-stat-value' },
+                      progressData.weeklyAvg > 0 ? progressData.weeklyAvg : '—'
+                    ),
+                    e('div', { className: 'progress-stat-label' }, 'avg this week')
+                  ),
+                  e(
+                    'div',
+                    { className: 'progress-stat' },
+                    e('div', { className: 'progress-stat-value' }, progressData.totalPrompts),
+                    e('div', { className: 'progress-stat-label' }, 'total prompts')
+                  ),
+                  e(
+                    'div',
+                    { className: 'progress-stat' },
+                    e(
+                      'div',
+                      { className: 'progress-stat-value' },
+                      progressData.bestScore > 0 ? progressData.bestScore : '—'
+                    ),
+                    e('div', { className: 'progress-stat-label' }, 'best score')
+                  )
+                ),
+                progressData.dailyScores.length > 0
+                  ? e(
+                      React.Fragment,
+                      null,
+                      e('p', { className: 'progress-chart-title' }, 'Quality score — last 14 days'),
+                      e(
+                        'div',
+                        { className: 'progress-chart' },
+                        buildChartDays(progressData.dailyScores).map(function (day) {
+                          return e(
+                            'div',
+                            { key: day.date, className: 'progress-chart-col' },
+                            e('div', {
+                              className: 'progress-chart-bar',
+                              style: {
+                                height:
+                                  day.empty || !day.avg
+                                    ? '3px'
+                                    : `${Math.max(8, Math.round(day.avg * 0.72))}px`,
+                                background:
+                                  day.empty || !day.avg
+                                    ? 'rgba(128,128,128,0.15)'
+                                    : day.avg >= 80
+                                      ? '#4ade80'
+                                      : day.avg >= 55
+                                        ? '#fbbf24'
+                                        : '#f87171',
+                              },
+                            }),
+                            e(
+                              'div',
+                              { className: 'progress-chart-label' },
+                              formatChartDate(day.date)
+                            )
+                          );
+                        })
+                      )
+                    )
+                  : e(
+                      'p',
+                      { className: 'subtle' },
+                      'Generate a few prompts to see your quality trend here.'
+                    ),
+                progressData.goodRatings > 0
+                  ? e(
+                      'p',
+                      { className: 'progress-nudge' },
+                      `👍 ${progressData.goodRatings} prompt${progressData.goodRatings === 1 ? '' : 's'} rated helpful`
+                    )
+                  : null
+              )
+            : null,
+      session && !progressData && !progressLoading
+        ? e('button', { type: 'button', onClick: fetchProgress }, 'Load my progress')
         : null
     ),
     attachMenuOpen
