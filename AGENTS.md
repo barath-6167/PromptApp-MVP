@@ -9,7 +9,7 @@
 ## Project identity
 
 - **App:** PromptPilot — transforms rough AI prompts into advanced, LLM-friendly versions
-- **Stack:** Node 20, Express 4, better-sqlite3, Firebase Admin 13, OpenAI SDK 6.37, Capacitor 8, Fly.io
+- **Stack:** Node 22 LTS, Express 4, better-sqlite3, Firebase Admin 13, OpenAI SDK 6.37, Capacitor 8, Fly.io
 - **ADR:** `docs/decisions/0001-stack-express-sqlite-vanilla-react.md`
 - **Role defaults:** `.claude/rules/role-defaults.md`
 
@@ -93,14 +93,13 @@ const row = stmt.get(userId);
 
 ## Vendor pins and known issues
 
-### Node.js 20 LTS — EOL: April 30, 2026
+### Node.js 22 LTS — EOL: April 2027
 
-**Action required by Q2 2026:** Upgrade to Node 22 LTS.
+**Upgraded 2026-05-28** (was Node 20, which reached EOL 2026-04-30). ADR: `docs/decisions/0002-upgrade-node-22.md`.
 
-- January 2026: CVE-2025-55131 (vm module race), CVE-2025-55130 (symlink bypass), CVE-2025-59465 (HTTP/2 crash)
-- Cloud providers (AWS Lambda, Google Cloud) enforce hard cutoffs from April 30, 2026
-- `.nvmrc` → `20` (update to `22` when upgrading)
-- Dockerfile base image: `node:20-alpine` (update to `node:22-alpine` when upgrading)
+- `.nvmrc` → `22`
+- Dockerfile base image: `node:22-slim`
+- **Do NOT upgrade to Node 24** — better-sqlite3 12.x has known build failures on Node 24+ (GitHub issue #1411)
 
 ### Express 4.18.2 — Stable; Express 5 available
 
@@ -108,10 +107,10 @@ const row = stmt.get(userId);
 - Safe on Express 4 through 2026; plan migration to Express 5 after Node 22 upgrade (target Q3 2026)
 - No CVEs in Express 4 itself in 2025–2026 (some historical CVEs in `res.redirect` and `res.location` — fixed in 4.18.x)
 
-### better-sqlite3 12.10.0 — Safe on Node 20; Node 24+ incompatible
+### better-sqlite3 12.10.0 — Safe on Node 22; Node 24+ incompatible
 
 - **Do NOT upgrade to Node 24** without first verifying better-sqlite3 builds successfully (known build failures via deprecated V8 API calls — GitHub issue #1411)
-- Node 22 LTS: test build in CI before deploying
+- Node 22 LTS: confirmed compatible
 - SQLite 3.52.0 had a critical WAL-reset bug; use 3.51.3 or 3.52.1+
 - Fly.io: data lives at `/data/users.db` on a persistent volume — do not delete the volume
 
@@ -191,7 +190,7 @@ Full procedure: `docs/runbooks/0001-deploy-to-fly.md` (to be written).
 ## Pre-launch checklist (critical items)
 
 - [ ] Remove owner-secret backdoor (`/?k=<OWNER_SECRET>`) from `server.js`
-- [ ] Upgrade Node 20 → Node 22 LTS (EOL April 30, 2026)
+- [x] Upgrade Node 20 → Node 22 LTS (done 2026-05-28, ADR 0002)
 - [ ] Add GDPR deletion cascade for all user-linked tables
 - [ ] Add hard 13+ age gate (COPPA)
 - [ ] Update onboarding to name "OpenAI GPT-4o" specifically (Apple iOS 5.1.2(i))
