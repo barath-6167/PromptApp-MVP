@@ -452,13 +452,9 @@ const responseSchema = {
     'shortPrompt',
     'advancedPrompt',
     'trustPrompt',
-    'missingInfoQuestions',
     'whyItWorks',
     'changes',
-    'verificationPlan',
-    'redFlags',
     'qualityScore',
-    'checklist',
     'suggestedAIMode',
     'title',
     'tags',
@@ -468,50 +464,26 @@ const responseSchema = {
     shortPrompt: { type: 'string' },
     advancedPrompt: { type: 'string' },
     trustPrompt: { type: 'string' },
-    missingInfoQuestions: {
-      type: 'array',
-      items: { type: 'string' },
-      minItems: 0,
-      maxItems: 6,
-    },
     whyItWorks: {
       type: 'array',
       items: { type: 'string' },
-      minItems: 3,
-      maxItems: 6,
+      minItems: 2,
+      maxItems: 4,
     },
     changes: {
       type: 'array',
       items: { type: 'string' },
       minItems: 2,
-      maxItems: 5,
-    },
-    verificationPlan: {
-      type: 'array',
-      items: { type: 'string' },
-      minItems: 3,
-      maxItems: 6,
-    },
-    redFlags: {
-      type: 'array',
-      items: { type: 'string' },
-      minItems: 3,
-      maxItems: 6,
+      maxItems: 3,
     },
     qualityScore: { type: 'integer', minimum: 0, maximum: 100 },
-    checklist: {
-      type: 'object',
-      additionalProperties: false,
-      required: checklistKeys,
-      properties: Object.fromEntries(checklistKeys.map(key => [key, { type: 'boolean' }])),
-    },
     suggestedAIMode: { type: 'string' },
     title: { type: 'string' },
     tags: {
       type: 'array',
       items: { type: 'string' },
       minItems: 2,
-      maxItems: 6,
+      maxItems: 4,
     },
   },
 };
@@ -2812,7 +2784,7 @@ function promptPackageIssues(result, data) {
 
   if (!Array.isArray(result?.missingInfoQuestions))
     issues.push('missingInfoQuestions is not an array');
-  if (!Array.isArray(result?.whyItWorks) || result.whyItWorks.length < 3)
+  if (!Array.isArray(result?.whyItWorks) || result.whyItWorks.length < 2)
     issues.push('whyItWorks is incomplete');
   if (!Array.isArray(result?.changes) || result.changes.length < 2)
     issues.push('changes is incomplete');
@@ -2822,8 +2794,6 @@ function promptPackageIssues(result, data) {
     result.qualityScore > 100
   )
     issues.push('qualityScore is invalid');
-  if (!result?.checklist || typeof result.checklist !== 'object')
-    issues.push('checklist is missing');
 
   return Array.from(new Set(issues));
 }
@@ -2961,13 +2931,13 @@ async function generateWithOpenAI(data, personalisationHint = '') {
     '',
     '━━━ FOUR PROMPT VARIANT RULES ━━━',
     '',
-    'optimizedPrompt: The main best-quality prompt. Write it as a real expert would — dense with useful specifics, not generic instructions. Must include: (1) a hyper-specific role tailored to the exact topic, (2) a concrete task sentence, (3) 3-5 numbered deliverables that tell the AI exactly what to produce, (4) output format, (5) one key verification rule. Target length: 8-14 sentences or 150-300 words. This is what most users will copy — make it worth copying.',
+    'optimizedPrompt: The main best-quality prompt. Must include: (1) a hyper-specific role tailored to the exact topic, (2) a concrete task sentence, (3) 3-4 numbered deliverables, (4) output format, (5) one key verification rule. Target: 80-130 words. Dense and specific — every sentence earns its place.',
     '',
-    'shortPrompt: Minimal but complete. 2-4 sentences maximum. Specific role + the single most important task instruction. Still useful on its own — not just a vague fragment.',
+    'shortPrompt: Minimal but complete. 2-3 sentences maximum. Specific role + the single most important task instruction. Useful on its own.',
     '',
-    'advancedPrompt: The richest, most structured version. Same role and task as optimized, but adds: (a) 5-7 detailed numbered output sections with explicit success criteria, (b) explicit instruction to state assumptions before answering, (c) tradeoffs, risks, or edge cases to flag, (d) step-by-step verification tasks. Target length: 200-400 words. Best for complex or high-stakes requests.',
+    'advancedPrompt: Richest version. Same role and task as optimized, but adds: (a) 4-6 numbered output sections with success criteria, (b) instruction to state assumptions first, (c) tradeoffs or edge cases to flag. Target: 130-200 words.',
     '',
-    'trustPrompt: Verification-first. Same core task, but adds explicit instructions to: separate facts from assumptions, never invent statistics/citations/policies, flag uncertain claims, and end with "what to verify before acting on this answer." Use bullet-point verification rules at the end.',
+    'trustPrompt: Verification-first. Same core task, adds explicit instructions to: separate facts from assumptions, never invent statistics/citations/policies, flag uncertain claims, end with a "verify before acting" bullet list. Target: 80-130 words.',
     '',
     '━━━ ANTI-HALLUCINATION (highest priority) ━━━',
     'Never invent names, statistics, citations, prices, laws, medical claims, or private details not provided by the user.',
@@ -3028,7 +2998,7 @@ async function generateWithOpenAI(data, personalisationHint = '') {
       const response = await client.responses.create(
         {
           model: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
-          max_output_tokens: 3200,
+          max_output_tokens: 1600,
           instructions,
           input: [
             {
@@ -3053,7 +3023,16 @@ async function generateWithOpenAI(data, personalisationHint = '') {
         { signal: controller.signal }
       );
       clearTimeout(timer);
-      const { result } = ensurePromptPackageQuality(JSON.parse(parseOutputText(response)), data);
+      const parsed = JSON.parse(parseOutputText(response));
+      const checklist = calculateChecklist(data);
+      const enriched = {
+        ...parsed,
+        checklist,
+        missingInfoQuestions: missingQuestions(checklist, data),
+        verificationPlan: dynamicVerificationPlan(data),
+        redFlags: dynamicRedFlags(data),
+      };
+      const { result } = ensurePromptPackageQuality(enriched, data);
       return result;
     } catch (err) {
       lastError = err;
