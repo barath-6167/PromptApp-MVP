@@ -556,7 +556,7 @@ function inferUseCase(topic) {
   if (/\b(sell|sales|lead|prospect|outreach|cold email|demo meeting|pitch deck)\b/.test(targetText))
     return 'sales';
   if (
-    /\b(interview prep|interview question|interview practice|salary negotiation|negotiate salary|negotiate my salary|negotiate offer|ask for a raise|my salary|job search|linkedin profile|linkedin optimization|job application|career change|career advice|career path|job offer|career transition)\b/.test(
+    /\b(interview prep|interview question|interview practice|job interview|prepare for.*interview|preparing for.*interview|before my interview|salary negotiation|negotiate salary|negotiate my salary|negotiate offer|ask for a raise|my salary|job search|linkedin profile|linkedin optimization|job application|career change|career advice|career path|job offer|career transition)\b/.test(
       targetText
     )
   )
@@ -576,7 +576,7 @@ function inferUseCase(topic) {
   )
     return 'creative';
   if (
-    /\b(symptom|diagnos|medication|medicine|dosage|disease|illness|condition|chronic|headache|fever|nausea|anxiety disorder|depression|therapy|therapist|doctor|physician|treatment|prescription|side effect)\b/.test(
+    /\b(symptom|diagnos|medication|medicine|dosage|disease|illness|condition|chronic|headache|fever|nausea|chest pain|back pain|stomach pain|sore throat|shortness of breath|dizziness|fatigue|rash|swelling|bleeding|injury|anxiety disorder|depression|therapy|therapist|doctor|physician|treatment|prescription|side effect)\b/.test(
       targetText
     )
   )
@@ -600,7 +600,7 @@ function inferUseCase(topic) {
   )
     return 'parenting';
   if (
-    /\b(home repair|fix a leak|fix a pipe|how to install|how to build|diy project|plumbing|electrical wiring|paint a room|build a shelf|woodworking|garden bed|composting|landscaping|renovation|remodel|flooring|tile)\b/.test(
+    /\b(home repair|fix a leak|fix a pipe|how to install|how to build|diy project|plumbing|electrical wiring|paint a room|build a shelf|woodworking|garden bed|composting|landscaping|renovation|remodel|flooring|tile|faucet|leaking pipe|leaking faucet|blocked drain|broken door|fix a wall|patch a hole|install a shelf|build a fence|replace a|fix the)\b/.test(
       targetText
     )
   )
