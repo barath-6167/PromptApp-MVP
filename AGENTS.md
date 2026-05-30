@@ -140,10 +140,11 @@ const row = stmt.get(userId);
 
 These run inside the Node process (not as separate workers):
 
-| Scheduler         | File / line                                              | Frequency    | Purpose                            |
-| ----------------- | -------------------------------------------------------- | ------------ | ---------------------------------- |
-| Weekly tips email | `server.js` (search: `weeklyTips` or `setInterval`)      | Weekly       | Sends tips to opted-in users       |
-| Progress tracker  | `server.js` (search: `progressTracker` or `setInterval`) | Configurable | Updates user prompt quality scores |
+| Scheduler         | File / line                                              | Frequency    | Purpose                                              |
+| ----------------- | -------------------------------------------------------- | ------------ | ---------------------------------------------------- |
+| Weekly tips email | `server.js` (search: `weeklyTips` or `setInterval`)      | Weekly       | Sends tips to opted-in users                         |
+| Progress tracker  | `server.js` (search: `progressTracker` or `setInterval`) | Configurable | Updates user prompt quality scores                   |
+| Daily DB backup   | `server.js` (search: `runDailyBackup`)                   | Daily (24 h) | Backs up SQLite to `DATA_DIR/backups/`; keeps 7 days |
 
 **Note:** Both schedulers share the HTTP server process. A crash restarts both. Fly.io
 auto-restarts. This is an accepted MVP trade-off (see ADR 0001).
@@ -196,6 +197,88 @@ Full procedure: `docs/runbooks/0001-deploy-to-fly.md` (to be written).
 - [x] Update onboarding to name "OpenAI GPT-4o-mini" specifically (Apple iOS 5.1.2(i)) (done 2026-05-28)
 - [ ] Integrate Stripe billing (currently deferred — tracked in `docs/SUPERVISOR_TODO.md`)
 - [ ] Upgrade email provider from Gmail App Password to SendGrid/Postmark
+
+---
+
+## Enterprise development workflow
+
+This is the canonical process. Every change — bug fix, feature, doc — must follow it.
+The CEO never directs individual changes. Agents pull from the issue queue.
+
+### Pipeline
+
+```
+Sentry error ──────────────────────────────────────────────────┐
+                                                               ▼
+                                               GitHub Issue (Inbox column)
+                                                               │
+                                               Triage: label + priority
+                                                               │
+                                               Backlog ──► This Sprint
+                                                               │
+                                               Agent picks up issue (max 2 parallel)
+                                                               │
+                                               Branch: <type>/<issue#>-<slug>
+                                                               │
+                                               Code → npm test → npm run lint
+                                                               │
+                                               PR (Closes #<issue>)
+                                                               │
+                                               CI passes → CEO reviews → Merge
+                                                               │
+                                               Railway auto-deploys
+                                                               │
+                                               Sentry monitors runtime ──────────────┘
+```
+
+### Agent rules
+
+- **Maximum 2 agents running in parallel** at any time. Never start a third.
+- Each agent owns exactly **one issue**. No combining unrelated issues in a single PR.
+- Agent reads `CLAUDE.md → AGENTS.md → .claude/rules/role-defaults.md → docs/SUPERVISOR_TODO.md` before touching any code.
+- Agent **never commits to `main`** — always branch → PR → merge.
+- Agent marks issue `status:in-progress` when it starts; closes it on merge.
+- If an issue is blocked (`status:blocked`), agent comments on the issue explaining the blocker and stops.
+
+### Issue priority order for agents
+
+Agents always pick the highest-priority unblocked issue:
+
+1. `priority:critical` + not `status:blocked`
+2. `priority:high` + not `status:blocked`
+3. `priority:medium` + not `status:blocked`
+
+Never start `status:blocked` issues — comment and move on.
+
+### Error monitoring pipeline
+
+Sentry (free tier, 5,000 errors/month) is the runtime error source.
+Errors flow to GitHub issues via the native Sentry–GitHub integration:
+
+1. Sentry → Settings → Integrations → GitHub → Connect `barath-6167/Barath-PromptpilotTake2`
+2. Create an alert rule: **"New issue with level ≥ error"** → action: **"Create a GitHub issue"**
+3. GitHub issue auto-lands in Inbox column of the Projects board
+4. Agent picks it up as a `type:bug priority:critical` issue
+
+### Board columns and what lives in each
+
+| Column      | What goes here                                        |
+| ----------- | ----------------------------------------------------- |
+| Inbox       | Auto-added new issues (from Sentry or manual filing)  |
+| Backlog     | Triaged but not yet scheduled                         |
+| This Sprint | Issues the agents will work on this week              |
+| In Progress | Agent has a branch open                               |
+| In Review   | PR open, awaiting merge                               |
+| Done        | Merged and deployed                                   |
+| Blocked     | Waiting on supervisor (external account, legal, etc.) |
+
+### How to enable board auto-add (one-time supervisor setup)
+
+1. Open the Projects board on GitHub
+2. Click **⚙ Settings** (top-right of board)
+3. Under **Workflows** → enable **"Item added to repository"**
+4. Filter: all issues in `barath-6167/Barath-PromptpilotTake2`
+5. This auto-adds every new issue to the **Inbox** column
 
 ---
 

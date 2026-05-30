@@ -3603,3 +3603,42 @@ setInterval(
   },
   24 * 60 * 60 * 1000
 );
+
+// Daily SQLite backup — runs once at startup then every 24 h
+// Stores up to 7 timestamped snapshots in DATA_DIR/backups/; prunes older ones.
+// Uses SQLite Online Backup API (db.backup) — non-blocking, consistent under load.
+// ADR: docs/decisions/0003-sqlite-backup-strategy.md
+async function runDailyBackup() {
+  const backupsDir = path.join(DATA_DIR, 'backups');
+  require('fs').mkdirSync(backupsDir, { recursive: true });
+
+  const dateStr = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+  const destFile = `users-${dateStr}.db`;
+  const destPath = path.join(backupsDir, destFile);
+
+  try {
+    await db.backup(destPath);
+    console.log(`[backup] completed → ${destFile}`);
+  } catch (err) {
+    console.error(`[backup] failed: ${err.message}`);
+    return;
+  }
+
+  // Prune backups older than 7 days
+  try {
+    const files = require('fs')
+      .readdirSync(backupsDir)
+      .filter(f => f.startsWith('users-') && f.endsWith('.db'))
+      .sort(); // ISO date prefix sorts chronologically
+    const toDelete = files.slice(0, Math.max(0, files.length - 7));
+    for (const f of toDelete) {
+      require('fs').unlinkSync(path.join(backupsDir, f));
+      console.log(`[backup] pruned ${f}`);
+    }
+  } catch (err) {
+    console.error(`[backup] prune error: ${err.message}`);
+  }
+}
+
+runDailyBackup(); // run once at startup
+setInterval(runDailyBackup, 24 * 60 * 60 * 1000);
