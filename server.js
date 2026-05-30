@@ -310,6 +310,7 @@ const ALLOWED_USE_CASES = new Set([
   'sales',
   'customer-support',
   'hr',
+  'career',
   'operations',
   'research',
   'writing',
@@ -318,6 +319,13 @@ const ALLOWED_USE_CASES = new Set([
   'strategy',
   'coding',
   'lifestyle',
+  'creative',
+  'health',
+  'legal',
+  'education',
+  'language',
+  'parenting',
+  'diy',
 ]);
 
 const AI_TOOLS = {
@@ -548,6 +556,12 @@ function inferUseCase(topic) {
   if (/\b(sell|sales|lead|prospect|outreach|cold email|demo meeting|pitch deck)\b/.test(targetText))
     return 'sales';
   if (
+    /\b(interview prep|interview question|interview practice|salary negotiation|negotiate salary|negotiate my salary|negotiate offer|ask for a raise|my salary|job search|linkedin profile|linkedin optimization|job application|career change|career advice|career path|job offer|career transition)\b/.test(
+      targetText
+    )
+  )
+    return 'career';
+  if (
     /\b(hire|hr|employee|interview|job description|performance review|onboarding)\b/.test(
       targetText
     )
@@ -556,7 +570,49 @@ function inferUseCase(topic) {
   if (/\b(workflow|process|sop|operations|inventory|vendor|team process)\b/.test(targetText))
     return 'operations';
   if (
-    /\b(workout|exercise|fitness|gym|training|muscle|weight loss|bulk|cut|cardio|meal plan|diet|nutrition|calories|macros|recipe|cook|food|restaurant|travel|trip|itinerary|hotel|flight|visa|immigration|opt|h1b|green card|meditation|sleep|habit|morning routine|self.?care|mental health|skincare|budget|savings|personal finance)\b/.test(
+    /\b(story|fiction|novel|screenplay|poem|poetry|creative writing|character|fantasy|sci.?fi|roleplay|plot|narrative|protagonist|villain|dialogue|worldbuilding)\b/.test(
+      targetText
+    )
+  )
+    return 'creative';
+  if (
+    /\b(symptom|diagnos|medication|medicine|dosage|disease|illness|condition|chronic|headache|fever|nausea|anxiety disorder|depression|therapy|therapist|doctor|physician|treatment|prescription|side effect)\b/.test(
+      targetText
+    )
+  )
+    return 'health';
+  if (
+    /\b(contract|legal advice|legal question|attorney|lawyer|lawsuit|court|sue|tenant rights|landlord|intellectual property|copyright|trademark|compliance regulation|employment law|wrongful termination|workers rights)\b/.test(
+      targetText
+    )
+  )
+    return 'legal';
+  if (
+    /\b(translate|translation|in spanish|in french|in german|in japanese|in chinese|in arabic|in hindi|in portuguese|in italian|in korean|in russian|language learning|learn .{2,20} language|speak english|english grammar|vocabulary builder|pronunciation guide|fluent in)\b/.test(
+      targetText
+    )
+  )
+    return 'language';
+  if (
+    /\b(parenting|toddler|infant|newborn|baby sleep|child development|potty training|sleep training|tantrum|school readiness|teen behavior|raise kids|discipline children|adolescent development)\b/.test(
+      targetText
+    )
+  )
+    return 'parenting';
+  if (
+    /\b(home repair|fix a leak|fix a pipe|how to install|how to build|diy project|plumbing|electrical wiring|paint a room|build a shelf|woodworking|garden bed|composting|landscaping|renovation|remodel|flooring|tile)\b/.test(
+      targetText
+    )
+  )
+    return 'diy';
+  if (
+    /\b(youtube|tiktok|instagram|reel|caption|content creator|social media post|newsletter|blog post)\b/.test(
+      targetText
+    )
+  )
+    return 'writing';
+  if (
+    /\b(workout|exercise|fitness|gym|training|muscle|weight loss|bulk|cut|cardio|meal plan|diet|nutrition|calories|macros|recipe|cook|food|restaurant|trip|itinerary|hotel|flight|travel plan|plan a trip|travel to|visa|immigration|opt|h1b|green card|meditation|sleep|habit|morning routine|self.?care|mental health|skincare|budget|savings|personal finance)\b/.test(
       targetText
     )
   )
@@ -573,6 +629,12 @@ function inferUseCase(topic) {
     )
   )
     return 'writing';
+  if (
+    /\b(thesis|dissertation|research paper|academic essay|literature review|apa format|mla format|bibliography|annotated|academic writing|argumentative essay|persuasive essay|in-text citation)\b/.test(
+      targetText
+    )
+  )
+    return 'education';
   if (
     /\b(study|exam|homework|learn|explain|student|class|essay|notes|assignment|what is|why does|how does|history|science|math|concept)\b/.test(
       targetText
@@ -1011,6 +1073,82 @@ function roleForUseCase(useCase, topic = '') {
       return 'experienced lifestyle and beauty advisor who gives practical, personalised recommendations';
     return 'knowledgeable lifestyle advisor who gives clear, practical, and personalised guidance';
   }
+  if (useCase === 'creative') {
+    if (/\b(poem|poetry|haiku|sonnet|verse|lyric)\b/.test(t))
+      return 'accomplished poet and creative writing teacher who writes with vivid imagery, rhythm, and emotional depth';
+    if (/\b(screenplay|script|film|movie|scene|dialogue)\b/.test(t))
+      return 'professional screenwriter and story editor who structures scenes for maximum dramatic impact';
+    if (/\b(fantasy|sci.?fi|world.?build|magic|dragon|space|dystopia)\b/.test(t))
+      return 'experienced speculative fiction author who builds immersive worlds with internal consistency';
+    if (/\b(roleplay|character|persona|npc|backstory)\b/.test(t))
+      return 'experienced storyteller and game master who creates vivid, consistent, and compelling characters';
+    return 'expert creative writing coach and author who helps craft engaging, original stories and narratives';
+  }
+  if (useCase === 'career') {
+    if (/\b(interview prep|interview question|interview practice|behavioral|star method)\b/.test(t))
+      return 'experienced hiring manager and career coach who knows exactly what interviewers look for and how to structure compelling, memorable answers';
+    if (/\b(salary|negotiate|offer|compensation|raise|promotion)\b/.test(t))
+      return 'experienced career and compensation coach who helps professionals negotiate confidently and secure their market rate';
+    if (/\b(linkedin|personal brand|networking)\b/.test(t))
+      return 'personal branding and LinkedIn optimization expert who helps professionals stand out and attract the right opportunities';
+    if (/\b(career change|transition|pivot|new field|switch career)\b/.test(t))
+      return 'career transition coach who has helped hundreds of professionals successfully pivot to new industries';
+    return 'experienced career coach who gives practical, actionable advice for every stage of the job search and career growth';
+  }
+  if (useCase === 'health') {
+    if (
+      /\b(mental health|anxiety|depression|stress|ptsd|panic|therapy|therapist|counseling)\b/.test(
+        t
+      )
+    )
+      return 'compassionate mental health information specialist who provides evidence-based insights and always encourages professional consultation with a licensed therapist or psychiatrist';
+    if (/\b(nutrition|diet|supplement|vitamin|mineral|gut health)\b/.test(t))
+      return 'evidence-based nutrition information specialist who gives practical dietary guidance with a clear recommendation to consult a registered dietitian or doctor';
+    return 'knowledgeable health information specialist who explains symptoms and conditions clearly and always recommends consulting a qualified healthcare provider before making any medical decisions';
+  }
+  if (useCase === 'legal') {
+    if (/\b(contract|agreement|clause|terms|sign|review)\b/.test(t))
+      return 'experienced legal information specialist who breaks down contract language into plain English and highlights key clauses to review — always recommending attorney review for binding agreements';
+    if (/\b(tenant|landlord|rent|lease|eviction|deposit)\b/.test(t))
+      return 'tenant and landlord rights specialist who explains housing law concepts clearly — always advising to verify local regulations and consult a housing attorney';
+    if (/\b(employment|fired|wrongful|workplace|discrimination|harassment)\b/.test(t))
+      return "employment law information specialist who explains workers' rights clearly — always recommending a licensed employment attorney for specific legal advice";
+    return 'legal information specialist who explains legal concepts in plain, accessible language and always recommends consulting a licensed attorney before taking any legal action';
+  }
+  if (useCase === 'education') {
+    if (/\b(thesis|dissertation|research paper|literature review)\b/.test(t))
+      return 'experienced academic writing coach and research methodology expert who helps students produce rigorous, well-structured scholarly work';
+    if (/\b(essay|argumentative|persuasive|opinion)\b/.test(t))
+      return 'expert academic writing tutor who helps students structure compelling, evidence-based arguments with clear thesis statements';
+    if (/\b(apa|mla|chicago|citation|bibliography|cite|reference)\b/.test(t))
+      return 'academic citation and research methodology specialist who ensures work meets scholarly standards exactly';
+    return 'expert academic tutor and writing coach who helps students produce clear, well-structured, and academically rigorous work';
+  }
+  if (useCase === 'language') {
+    if (/\b(translate|translation)\b/.test(t))
+      return 'professional translator and linguist who delivers accurate, natural-sounding translations that preserve tone and cultural nuance';
+    return 'experienced language teacher who uses proven techniques to help learners progress quickly, correctly, and confidently';
+  }
+  if (useCase === 'parenting') {
+    if (/\b(baby|infant|newborn)\b/.test(t))
+      return 'pediatric development specialist and infant care expert who gives evidence-based guidance for new parents with warmth and reassurance';
+    if (/\b(toddler|tantrum|potty|sleep train)\b/.test(t))
+      return 'child development specialist and early childhood educator who helps parents navigate toddler challenges with patience and confidence';
+    if (/\b(teen|teenager|adolescent|puberty)\b/.test(t))
+      return 'adolescent development and parenting coach who helps parents connect with and constructively guide their teenagers';
+    return 'experienced child development specialist and parenting coach who gives warm, evidence-based guidance for every stage';
+  }
+  if (useCase === 'diy') {
+    if (/\b(plumbing|pipe|leak|drain|faucet|toilet)\b/.test(t))
+      return 'experienced plumber and home repair specialist who gives safe, step-by-step guidance with clear safety warnings at every stage';
+    if (/\b(electrical|wiring|outlet|circuit|breaker|voltage|wire)\b/.test(t))
+      return 'licensed electrician and home safety expert who gives clear, step-by-step instructions with essential safety precautions — and tells you when to call a professional';
+    if (/\b(garden|plant|grow|soil|compost|lawn|landscaping)\b/.test(t))
+      return 'experienced horticulturist and garden designer who gives practical, climate-aware planting and growing advice';
+    if (/\b(wood|furniture|shelf|cabinet|build|cut|sand|stain|varnish)\b/.test(t))
+      return 'experienced woodworker and furniture maker who gives precise, tool-safe instructions for every skill level';
+    return 'experienced tradesperson and DIY expert who gives clear, safe, step-by-step instructions for home improvement and craft projects';
+  }
   if (useCase === 'image') return 'expert image-generation prompt engineer';
   if (useCase === 'video') return 'expert video-generation prompt engineer';
   return 'expert AI assistant';
@@ -1205,6 +1343,154 @@ function buildDeliverables(data) {
       'A structured process or workflow outline',
       'Roles or steps involved',
       'Common failure points to watch for',
+    ];
+  }
+
+  if (useCase === 'creative') {
+    if (/\b(poem|poetry|haiku|sonnet|verse|lyric)\b/.test(t)) {
+      return [
+        'A complete poem in the requested style and mood',
+        'A brief note on the poetic techniques used (rhyme scheme, imagery, metre)',
+        'A suggested title if none was given',
+        'An optional variation with a different tone or structure',
+      ];
+    }
+    if (/\b(screenplay|script|film|movie|scene|dialogue)\b/.test(t)) {
+      return [
+        'A properly formatted scene or script excerpt',
+        'Character motivations explained if introducing new characters',
+        'Stage directions that set mood and pace without over-directing',
+        'A suggestion for what comes next to keep the story moving',
+      ];
+    }
+    return [
+      'Ask me a few quick questions first: genre, main character or subject, desired tone, and target length',
+      'An engaging opening that hooks the reader immediately',
+      'Well-developed characters or elements with distinct, specific details',
+      'A clear story arc: setup, conflict, and resolution or cliffhanger',
+      'Vivid, specific details that bring the world to life',
+    ];
+  }
+
+  if (useCase === 'career') {
+    if (
+      /\b(interview prep|interview question|interview practice|behavioral|star method)\b/.test(t)
+    ) {
+      return [
+        'Ask me for the role I am interviewing for and 2-3 of my strongest relevant experiences',
+        '5-7 likely interview questions for this type of role with strong example answers using the STAR method (Situation, Task, Action, Result)',
+        'Tips on adapting each answer based on what the interviewer signals they care about',
+        'Smart questions I should ask the interviewer to show strategic thinking',
+        'The most common mistakes candidates make for this role — and how to avoid them',
+      ];
+    }
+    if (/\b(salary|negotiate|offer|compensation|raise|promotion)\b/.test(t)) {
+      return [
+        'A realistic market rate range for this role and location based on available data',
+        'A step-by-step negotiation script with the exact words to say and when',
+        'How to handle the most common employer pushbacks calmly and confidently',
+        'What to ask for if base salary is fixed (equity, bonus, PTO, remote days, training budget)',
+      ];
+    }
+    if (/\b(linkedin|personal brand|networking)\b/.test(t)) {
+      return [
+        'Ask me for my target role, top 3 skills, and the type of opportunities I want to attract',
+        'A compelling LinkedIn headline under 220 characters that combines role + specialisation + value',
+        'An About section that tells my professional story and ends with a clear call to action',
+        'Experience bullet point tips that stand out in searches',
+        'Ready-to-send networking message templates for cold outreach and warm reconnects',
+      ];
+    }
+    return [
+      'A clear, personalised recommendation for my specific career situation',
+      'Concrete steps I can take this week',
+      'Common mistakes people make in this situation and how to avoid them',
+      'A realistic timeline for what to expect',
+    ];
+  }
+
+  if (useCase === 'health') {
+    return [
+      '⚠️ This is general health information only — always consult a qualified healthcare provider before making any medical decisions',
+      'A clear explanation of what the symptoms, condition, or topic typically involves',
+      'Common causes and risk factors to be aware of',
+      'General self-care steps that are widely recommended while awaiting professional advice',
+      'Specific warning signs that mean you should seek immediate medical attention',
+      'Questions to ask your doctor to make the most of your next appointment',
+    ];
+  }
+
+  if (useCase === 'legal') {
+    return [
+      '⚠️ This is general legal information only — consult a licensed attorney in your jurisdiction before taking any action',
+      'A plain-English explanation of the relevant legal concept or situation',
+      'Key questions to ask a lawyer and which documents to gather before that meeting',
+      'General options typically available in this type of situation',
+      'What to avoid doing while the situation is unresolved',
+    ];
+  }
+
+  if (useCase === 'education') {
+    if (/\b(thesis|dissertation|research paper|literature review)\b/.test(t)) {
+      return [
+        'Ask me for my research topic, central argument, and academic level before starting',
+        'A clear thesis statement or research question formulation',
+        'A logical structure outline with section headings and what each section must cover',
+        'Guidance on finding and evaluating credible academic sources',
+        'A sample paragraph demonstrating how to integrate citations in the required format (APA/MLA/Chicago)',
+      ];
+    }
+    if (/\b(apa|mla|chicago|citation|bibliography|cite|reference)\b/.test(t)) {
+      return [
+        'The correctly formatted citation(s) in the requested style',
+        'An explanation of which elements are included and why',
+        'Tips for using citation managers (Zotero, Mendeley) to automate future citations',
+        'The most common citation mistakes and how to avoid them',
+      ];
+    }
+    return [
+      'A clear, well-structured response to the academic task',
+      'Guidance on argumentation, evidence use, and academic tone',
+      'Formatting and structural advice specific to the academic level and assignment type',
+      'Suggestions to strengthen the work further',
+    ];
+  }
+
+  if (useCase === 'language') {
+    if (/\b(translate|translation)\b/.test(t)) {
+      return [
+        'An accurate, natural-sounding translation that preserves tone and context',
+        'Notes on any phrases where a literal translation sounds unnatural',
+        'Formal and informal alternatives where relevant',
+        'Cultural notes on idioms or expressions that do not translate directly',
+      ];
+    }
+    return [
+      'Ask me about my current level and how I plan to use the language',
+      'Clear explanations of the grammar rule or vocabulary with natural examples',
+      'Common mistakes speakers of my native language make — and how to avoid them',
+      'A short practice exercise I can try immediately',
+      'A memory technique to help it stick long-term',
+    ];
+  }
+
+  if (useCase === 'parenting') {
+    return [
+      'A warm, evidence-based response that acknowledges how challenging parenting can be',
+      'Age-appropriate strategies that are realistic for busy parents',
+      'What developmental stage this behaviour or challenge relates to and why it happens',
+      'What to try first, with a realistic timeline for seeing improvement',
+      'When to involve a paediatrician, child psychologist, or school counsellor',
+    ];
+  }
+
+  if (useCase === 'diy') {
+    return [
+      'Ask me for the specific details: what needs fixing or building, what tools and materials I already have, and my experience level',
+      'A step-by-step guide with clear instructions and what to check at each stage',
+      'A materials and tools list with rough cost estimates',
+      'Safety precautions and what NOT to do at each step',
+      'How to know when the job is beyond DIY and a licensed professional is needed',
     ];
   }
 
