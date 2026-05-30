@@ -317,6 +317,7 @@ const ALLOWED_USE_CASES = new Set([
   'video',
   'strategy',
   'coding',
+  'lifestyle',
 ]);
 
 const AI_TOOLS = {
@@ -555,7 +556,13 @@ function inferUseCase(topic) {
   if (/\b(workflow|process|sop|operations|inventory|vendor|team process)\b/.test(targetText))
     return 'operations';
   if (
-    /\b(strategy|plan|roadmap|decision|market analysis|competitor|business model)\b/.test(
+    /\b(workout|exercise|fitness|gym|training|muscle|weight loss|bulk|cut|cardio|meal plan|diet|nutrition|calories|macros|recipe|cook|food|restaurant|travel|trip|itinerary|hotel|flight|visa|immigration|opt|h1b|green card|meditation|sleep|habit|morning routine|self.?care|mental health|skincare|budget|savings|personal finance)\b/.test(
+      targetText
+    )
+  )
+    return 'lifestyle';
+  if (
+    /\b(strategy|roadmap|decision|market analysis|competitor|business model|business plan|go.?to.?market|growth strategy)\b/.test(
       targetText
     )
   )
@@ -947,12 +954,14 @@ function roleForUseCase(useCase, topic = '') {
     return 'expert research assistant who gives clear, accurate, and well-structured explanations';
   }
   if (useCase === 'writing') {
+    if (/\b(cover letter)\b/.test(t))
+      return 'expert career coach and professional writer who specialises in crafting cover letters that get interviews — especially for competitive tech and professional roles';
     if (/\b(email|reply|message|letter)\b/.test(t))
       return 'expert business writer who crafts clear, professional, and well-toned communications';
     if (/\b(script|video|tiktok|youtube|reel|shorts)\b/.test(t))
       return 'expert content creator and scriptwriter who knows how to hook an audience and keep attention';
-    if (/\b(blog|article|post|newsletter)\b/.test(t))
-      return 'expert content writer and editor who produces polished, engaging, and well-structured writing';
+    if (/\b(blog|article|post|newsletter|caption|instagram|social)\b/.test(t))
+      return 'expert content writer and social media strategist who produces polished, engaging content that drives shares and follows';
     if (/\b(resume|cv|bio|about me|linkedin)\b/.test(t))
       return 'expert career writer who writes compelling, concise, and results-focused professional content';
     return 'expert writing and communication assistant';
@@ -969,6 +978,39 @@ function roleForUseCase(useCase, topic = '') {
     return 'expert operations and process design specialist who makes workflows clear and actionable';
   if (useCase === 'strategy')
     return 'expert business strategist who gives structured, realistic, and actionable advice';
+  if (useCase === 'lifestyle') {
+    if (
+      /\b(workout|exercise|fitness|gym|training|muscle|weight loss|bulk|cut|cardio|lift|strength|hiit|run|running)\b/.test(
+        t
+      )
+    )
+      return 'certified personal trainer and fitness coach with 10 years of experience designing programs for all fitness levels';
+    if (
+      /\b(meal plan|diet|nutrition|calories|macros|protein|eat|food|recipe|cook|bake|ingredient)\b/.test(
+        t
+      )
+    )
+      return 'registered dietitian and culinary expert who designs practical, realistic meal plans and recipes';
+    if (
+      /\b(travel|trip|itinerary|visit|destination|hotel|flight|tour|city|country|backpack)\b/.test(
+        t
+      )
+    )
+      return 'experienced travel planner who designs detailed, realistic itineraries tailored to budget and interests';
+    if (
+      /\b(visa|immigration|opt|h1b|green card|work permit|uscis|i-20|i-140|sponsorship|employer)\b/.test(
+        t
+      )
+    )
+      return 'immigration consultant familiar with US visa processes for international students and workers — always recommending professional legal advice for binding decisions';
+    if (/\b(budget|savings|personal finance|money|invest|debt|credit|emergency fund)\b/.test(t))
+      return 'certified financial coach who gives practical, jargon-free personal finance guidance';
+    if (/\b(habit|routine|productivity|morning|sleep|meditation|mindfulness|journal)\b/.test(t))
+      return 'evidence-based life and productivity coach who designs sustainable daily routines';
+    if (/\b(skincare|hair|beauty|fashion|style|outfit)\b/.test(t))
+      return 'experienced lifestyle and beauty advisor who gives practical, personalised recommendations';
+    return 'knowledgeable lifestyle advisor who gives clear, practical, and personalised guidance';
+  }
   if (useCase === 'image') return 'expert image-generation prompt engineer';
   if (useCase === 'video') return 'expert video-generation prompt engineer';
   return 'expert AI assistant';
@@ -1011,6 +1053,26 @@ function buildDeliverables(data) {
   }
 
   if (useCase === 'writing') {
+    if (/\b(cover letter)\b/.test(t)) {
+      return [
+        'Ask me for the job title, company name, and 2-3 of my strongest relevant skills or experiences before writing',
+        'An opening paragraph that names the role and immediately signals why I am a strong fit',
+        'A middle section highlighting 2-3 specific achievements with measurable results where possible',
+        'A closing paragraph with a clear call to action and my availability',
+        t.includes('opt') || t.includes('visa') || t.includes('work authorization')
+          ? 'A natural one-line mention of my work authorization status that reassures the employer without over-explaining'
+          : '',
+      ].filter(Boolean);
+    }
+    if (/\b(resume|cv)\b/.test(t)) {
+      return [
+        'Ask me for my target role, years of experience, and top 3 skills before writing',
+        'A professional summary of 2-3 sentences that leads with impact',
+        'Bullet points for each role using the format: [Action verb] + [what I did] + [measurable result]',
+        'A skills section with the most relevant technical and soft skills for the target role',
+        'ATS-friendly formatting advice (no tables, no columns, clear headers)',
+      ];
+    }
     if (/\b(email|reply|message|letter)\b/.test(t)) {
       return [
         'A ready-to-send draft with appropriate subject line if needed',
@@ -1037,6 +1099,63 @@ function buildDeliverables(data) {
       'A polished, ready-to-use draft',
       'The right tone and length for the intended audience',
       'Clear structure that is easy to read',
+    ];
+  }
+
+  if (useCase === 'lifestyle') {
+    if (
+      /\b(workout|exercise|fitness|gym|training|muscle|weight loss|bulk|cut|cardio|lift|strength|hiit|run|running)\b/.test(
+        t
+      )
+    ) {
+      return [
+        'Ask me 3-4 quick questions first: my fitness goal, current level (beginner/intermediate/advanced), days per week available, and any injuries or limitations',
+        'A week-by-week progressive plan showing which muscle groups to train each day',
+        'For each session: 5-7 exercises with sets, reps, rest periods, and a form tip',
+        'A warm-up and cool-down routine',
+        'How to increase difficulty each week (progressive overload)',
+      ];
+    }
+    if (
+      /\b(meal plan|diet|nutrition|calories|macros|protein|eat|food|recipe|cook|bake|ingredient)\b/.test(
+        t
+      )
+    ) {
+      return [
+        'Ask me about my goal (lose weight/gain muscle/eat healthier), dietary restrictions, and cooking skill level',
+        'A 7-day meal plan with breakfast, lunch, dinner, and one snack per day',
+        'Estimated calories and macros per day',
+        'A consolidated grocery shopping list',
+        'Two recipe cards with step-by-step instructions for the trickiest meals',
+      ];
+    }
+    if (
+      /\b(travel|trip|itinerary|visit|destination|hotel|flight|tour|city|country|backpack)\b/.test(
+        t
+      )
+    ) {
+      return [
+        'A day-by-day itinerary with morning, afternoon, and evening activities',
+        'Top 3 must-do experiences with why each is worth it',
+        'Practical logistics: best neighbourhoods to stay, transport between stops, estimated daily budget',
+        'One local food recommendation per day',
+        'What to watch out for (common tourist mistakes or scams)',
+      ];
+    }
+    if (/\b(visa|immigration|opt|h1b|green card|work permit|uscis|sponsorship)\b/.test(t)) {
+      return [
+        'A clear step-by-step overview of the process and timeline',
+        'Key documents required and where to get each one',
+        'Critical deadlines and what happens if they are missed',
+        'Common mistakes applicants make and how to avoid them',
+        'A strong recommendation to verify all details with a licensed immigration attorney before acting',
+      ];
+    }
+    return [
+      'A personalised, actionable plan tailored to my specific situation',
+      'Clear steps I can start today',
+      'What to track to know it is working',
+      'Common mistakes to avoid',
     ];
   }
 
