@@ -191,8 +191,9 @@ sudo ufw allow 22/tcp   comment 'SSH'    > /dev/null
 sudo ufw allow 80/tcp   comment 'HTTP'   > /dev/null
 sudo ufw allow 443/tcp  comment 'HTTPS'  > /dev/null
 # Oracle also needs iptables rules (UFW alone isn't enough on Oracle VMs)
-sudo iptables -I INPUT 6 -p tcp --dport 80  -j ACCEPT
-sudo iptables -I INPUT 6 -p tcp --dport 443 -j ACCEPT
+# Must insert at position 5 — before Oracle's default REJECT rule at position 5
+sudo iptables -I INPUT 5 -p tcp --dport 80  -j ACCEPT
+sudo iptables -I INPUT 5 -p tcp --dport 443 -j ACCEPT
 # Persist iptables
 sudo apt-get install -y -qq iptables-persistent
 sudo netfilter-persistent save
