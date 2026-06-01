@@ -35,9 +35,3 @@ jobs:
               });
             }
 
-      # To add issues to a Projects v2 board automatically, uncomment and configure:
-      # - name: Add to project board
-      #   uses: actions/add-to-project@v1
-      #   with:
-      #     project-url: https://github.com/users/Barath/projects/<PROJECT_NUMBER>
-      #     github-token: ${{ secrets.ADD_TO_PROJECT_PAT }}

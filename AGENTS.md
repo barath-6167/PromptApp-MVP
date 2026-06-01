@@ -190,13 +190,17 @@ Full procedure: `docs/runbooks/0001-deploy-to-fly.md` (to be written).
 
 ## Pre-launch checklist (critical items)
 
-- [ ] Remove owner-secret backdoor (`/?k=<OWNER_SECRET>`) from `server.js`
+- [x] Remove owner-secret backdoor (`/?k=<OWNER_SECRET>`) from `server.js` (done 2026-05-28, commit 34b5756)
 - [x] Upgrade Node 20 → Node 22 LTS (done 2026-05-28, ADR 0002)
 - [x] Add GDPR deletion cascade for all user-linked tables (done 2026-05-28)
 - [x] Add hard 13+ age gate (COPPA) (done 2026-05-28)
 - [x] Update onboarding to name "OpenAI GPT-4o-mini" specifically (Apple iOS 5.1.2(i)) (done 2026-05-28)
+- [x] Daily SQLite backup with 7-day retention (done 2026-05-28, commit d67bc1f, ADR 0003)
+- [x] Migrate to Oracle Cloud Always Free VM (done 2026-06-01 — IP 64.181.222.33, pm2 + Caddy + UFW)
 - [ ] Integrate Stripe billing (currently deferred — tracked in `docs/SUPERVISOR_TODO.md`)
 - [ ] Upgrade email provider from Gmail App Password to SendGrid/Postmark
+- [ ] Purchase custom domain and configure HTTPS via Caddy + Let's Encrypt
+- [ ] Add domain to Firebase authorized domains (OCI Console + Firebase Console)
 
 ---
 
