@@ -118,7 +118,7 @@ app.use(express.static(path.join(__dirname, 'public'), staticOpts));
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const SIGNUPS_FILE = path.join(DATA_DIR, 'signups.jsonl');
 const FEEDBACK_FILE = path.join(DATA_DIR, 'feedback.jsonl');
-const OPENAI_TIMEOUT_MS = parseInt(process.env.OPENAI_TIMEOUT_MS || '25000', 10);
+const OPENAI_TIMEOUT_MS = parseInt(process.env.OPENAI_TIMEOUT_MS || '12000', 10);
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret-change-in-production';
 const JWT_EXPIRES = '30d';
 const OWNER_EMAIL = process.env.OWNER_EMAIL || '';
@@ -2879,7 +2879,8 @@ async function generateWithOpenAI(
   data,
   personalisationHint = '',
   providerClient = null,
-  modelName = null
+  modelName = null,
+  providerName = null
 ) {
   const _client = providerClient || client;
   const toolGuidance =
@@ -2980,7 +2981,7 @@ async function generateWithOpenAI(
     'The whyItWorks, verificationPlan, and redFlags must be specific to the actual topic — not generic filler that could apply to any request.',
     '━━━ CHANGES FIELD ━━━',
     'changes: list 2–5 specific structural edits you made to the user\'s original request. Each item must name what was vague, missing, or weak in the original AND what you added or changed. Format: "[Transformation] — [brief reason]". Example: "Added role framing (\'Act as a senior UX designer\') — sets the AI\'s expertise level and response tone". Be concrete — do NOT write generic filler like "improved clarity" or "added specificity".',
-    'Return only JSON matching the provided schema.',
+    'Return only valid JSON. Required top-level fields: optimizedPrompt, shortPrompt, advancedPrompt, trustPrompt, whyItWorks, verificationPlan, redFlags, changes.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -3004,6 +3005,14 @@ async function generateWithOpenAI(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OPENAI_TIMEOUT_MS);
 
+  const responseFormat =
+    providerName === 'groq'
+      ? { type: 'json_object' }
+      : {
+          type: 'json_schema',
+          json_schema: { name: 'promptpilot_generation', schema: responseSchema },
+        };
+
   let lastError;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -3019,13 +3028,7 @@ async function generateWithOpenAI(
               content: `Create a structured prompt package from this request:\n${JSON.stringify(userPayload, null, 2)}`,
             },
           ],
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: 'promptpilot_generation',
-              schema: responseSchema,
-            },
-          },
+          response_format: responseFormat,
         },
         { signal: controller.signal }
       );
@@ -3386,7 +3389,13 @@ app.post('/api/generate', generateLimiter, async (req, res) => {
 
   for (const provider of aiProviders) {
     try {
-      generated = await generateWithOpenAI(data, personalisationHint, provider.c, provider.model);
+      generated = await generateWithOpenAI(
+        data,
+        personalisationHint,
+        provider.c,
+        provider.model,
+        provider.name
+      );
       provenance = provider.name;
       break;
     } catch (err) {
