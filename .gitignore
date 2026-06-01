@@ -18,3 +18,19 @@ ios/**/xcuserdata/
 
 .DS_Store
 *.log
+
+# Demo video build artifacts
+demo-video/node_modules
+demo-video/out
+
+# Build and coverage artefacts
+dist/
+build/
+coverage/
+.nyc_output/
+
+# Editor and tooling
+.vercel
+*.tsbuildinfo
+.eslintcache
+.prettier-cache

@@ -1,0 +1,72 @@
+name: Feature Request
+description: Propose a new feature or enhancement
+labels: ["type:feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        New features must be consistent with the product moats and the NEVER_DO list in
+        `.claude/rules/role-defaults.md`. Read it before submitting.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - area:auth
+        - area:billing
+        - area:prompt-generation
+        - area:mobile-pwa
+        - area:web
+        - area:infra
+        - area:email
+        - area:other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What user problem does this solve?
+      description: Reference complaint IDs from research (C01–C16) if applicable.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: What should be built? Focus on the "what", not the "how".
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: moat
+    attributes:
+      label: Moat alignment
+      options:
+        - label: "Advances Moat 1: mobile-first zero-friction experience"
+        - label: "Advances Moat 2: adaptive personalisation loop"
+        - label: "Addresses a uniqueness claim (U1–U6) from research"
+        - label: No moat relevance — explain why it's still worth building below
+
+  - type: checkboxes
+    id: never_do
+    attributes:
+      label: NEVER_DO check (all must be unchecked to proceed)
+      options:
+        - label: This feature does NOT require users to supply an API key
+        - label: This feature does NOT train on or sell user prompt data
+        - label: This feature does NOT expose one user's data to another user
+        - label: This feature does NOT facilitate deception, fraud, or impersonation
+        - label: This feature does NOT target under-13 users without full COPPA controls
+
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Specific, testable conditions for "done".
+      placeholder: |
+        - [ ] User can …
+        - [ ] API returns …
+        - [ ] Works at 360px width

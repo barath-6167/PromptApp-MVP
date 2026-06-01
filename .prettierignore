@@ -1,0 +1,21 @@
+# Dependencies and build artefacts
+node_modules/
+android/
+ios/
+demo-video/
+
+# Runtime data
+data/
+out/
+dist/
+build/
+coverage/
+
+# Lock files (let npm manage formatting)
+package-lock.json
+
+# Capacitor auto-generated
+capacitor.config.json
+
+# Claude Code internal directories
+.claude/

@@ -1,0 +1,84 @@
+name: Bug Report
+description: Something is broken
+labels: ["type:bug", "status:needs-decision"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Fill this out completely — vague reports get deprioritised.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - area:auth
+        - area:billing
+        - area:prompt-generation
+        - area:mobile-pwa
+        - area:web
+        - area:infra
+        - area:email
+        - area:other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Severity
+      options:
+        - priority:critical — broken for all users
+        - priority:high — broken for many users
+        - priority:medium — broken in edge cases
+        - priority:low — cosmetic or rare
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to …
+        2. Do …
+        3. See error …
+    validations:
+      required: true
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      multiple: true
+      options:
+        - iOS (Capacitor)
+        - Android (Capacitor)
+        - PWA (mobile browser)
+        - Web (desktop)
+        - API (server)
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Device / OS / browser
+      placeholder: "iPhone 15 / iOS 17.5 / Safari"
+
+  - type: checkboxes
+    id: moat
+    attributes:
+      label: Moat impact
+      options:
+        - label: "Breaks Moat 1: mobile-first zero-friction experience"
+        - label: "Breaks Moat 2: adaptive personalisation loop"
+        - label: No moat impact

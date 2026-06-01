@@ -1,0 +1,16 @@
+Feature,PromptPerfect,AIPRM,FlowGPT,PromptHero,PromptBase,Promptmetheus,PromptLayer,PromptHub,Promptimize AI,PromptKit iOS,Prompt Genie,Palaxy,PromptPilot
+Prompt improvement / rewriting,Full,Partial,Absent,Absent,Absent,Full,Partial,Absent,Full,Full,Full,Full,Full
+Multi-LLM target support,Full,Partial,Full,Partial,Full,Full,Full,Full,Full,Full,Partial,Full,Full
+Multi-domain (text + image + video + code),Partial,Partial,Partial,Partial,Full,Full,Absent,Absent,Absent,Partial,Absent,Partial,Full
+Mobile app (iOS/Android native or PWA),Absent,Absent,Absent,Absent,Absent,Absent,Absent,Absent,Absent,Partial (iOS only),Absent,Absent,Full
+Prompt history / version tracking,Absent,Partial,Absent,Absent,Absent,Full,Full,Full,Partial,Partial,Partial,Absent,Full
+One-click copy to clipboard,Full,Full,Full,Full,Full,Absent,Absent,Full,Full,Full,Full,Full,Full
+No prompt-engineering knowledge required,Partial,Absent,Absent,Absent,Absent,Absent,Absent,Absent,Full,Full,Partial,Full,Full
+No setup / no user API keys required,Full,Full,Full,Full,Full,Absent,Absent,Full,Full,Full,Full,Full,Full
+Meaningful free tier,Absent,Partial,Full,Full,Full,Full,Full,Full,Partial,Full,Absent,Full,Full
+Prompt templates library,Absent,Full,Full,Full,Full,Absent,Absent,Full,Full,Full,Full,Absent,Full
+In-app rating / feedback loop,Absent,Full,Full,Full,Full,Full,Full,Absent,Absent,Absent,Full,Absent,Full
+Progress tracking / gamification,Absent,Absent,Partial,Absent,Absent,Absent,Absent,Absent,Absent,Absent,Absent,Absent,Full
+Personalisation (learns from user history),Absent,Absent,Partial,Absent,Absent,Absent,Absent,Absent,Partial,Absent,Partial,Absent,Full
+Built-in AI model (no user API key),Full,Full,Full,Full,Full,Absent,Absent,Full,Full,Full,Full,Full,Full
+Works offline / PWA installable,Absent,Absent,Absent,Absent,Absent,Absent,Absent,Absent,Absent,Partial,Absent,Absent,Full

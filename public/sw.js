@@ -1,12 +1,13 @@
 // Bump this version any time you want to force all phones to get fresh files
-const CACHE = 'promptpilot-v3';
+const CACHE = 'promptpilot-v5';
 
 // Only cache truly static assets that never change
 const STATIC = ['/icon.svg', '/manifest.json'];
 
 self.addEventListener('install', event => {
   event.waitUntil(
-    caches.open(CACHE)
+    caches
+      .open(CACHE)
       .then(cache => cache.addAll(STATIC))
       .then(() => self.skipWaiting())
   );
@@ -15,7 +16,8 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   // Delete every old cache version immediately
   event.waitUntil(
-    caches.keys()
+    caches
+      .keys()
       .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );

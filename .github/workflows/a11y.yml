@@ -1,0 +1,60 @@
+name: Accessibility
+
+on:
+  pull_request:
+    paths:
+      - 'public/**'
+      - 'public-web/**'
+      - 'server.js'
+
+jobs:
+  axe:
+    name: axe-core scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm install -g @axe-core/cli
+
+      - name: Create data directory
+        run: mkdir -p data
+
+      - name: Start server
+        run: |
+          export PORT=3999
+          export JWT_SECRET="ci-stub-secret-at-least-32-characters-long"
+          export OPENAI_API_KEY="sk-stub"
+          export OPENAI_MODEL="gpt-4o-mini"
+          export OPENAI_TIMEOUT_MS="5000"
+          export DATA_DIR="./data"
+          export NODE_ENV="test"
+          export APP_URL="http://localhost:3999"
+          export OWNER_SECRET="ci-stub-owner"
+          export OWNER_EMAIL="ci@example.com"
+          export EMAIL_FROM="ci@example.com"
+          export EMAIL_PASSWORD="stub"
+          export FIREBASE_API_KEY="stub"
+          export FIREBASE_AUTH_DOMAIN="stub.firebaseapp.com"
+          export FIREBASE_PROJECT_ID="stub-project"
+          export FIREBASE_CLIENT_EMAIL="firebase-adminsdk@stub-project.iam.gserviceaccount.com"
+          export FIREBASE_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0Z3VS5JJcds3xHn\n-----END RSA PRIVATE KEY-----\n"
+          node server.js &
+          sleep 4
+
+      - name: Scan PWA shell (mobile surface)
+        # The PWA shell is served from / — unauthenticated landing page
+        run: axe http://localhost:3999 --exit || true
+
+      - name: Scan web shell (desktop surface)
+        run: axe http://localhost:3999/web --exit || true
+
+      - name: Scan docs page
+        run: axe http://localhost:3999/docs.html --exit || true
+
+  # Note: axe runs with --exit which returns non-zero on violations.
+  # The `|| true` above prevents CI failure during initial setup — remove once
+  # baseline accessibility is confirmed and violations are resolved.

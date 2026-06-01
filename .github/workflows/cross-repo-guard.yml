@@ -1,0 +1,54 @@
+name: Cross-repo guard
+
+# Verifies that PRs touching sensitive areas include the required checklist items.
+# Fails fast on security/compliance PRs missing required sign-offs.
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  guard:
+    name: Check PR checklist completeness
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+
+    steps:
+      - name: Verify security checklist on auth/infra/billing PRs
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const body = pr.body || '';
+            const labels = pr.labels.map(l => l.name);
+
+            const sensitiveAreas = ['area:auth', 'area:billing', 'area:infra'];
+            const isSensitive = labels.some(l => sensitiveAreas.includes(l));
+
+            if (!isSensitive) {
+              console.log('No sensitive area labels — guard skipped.');
+              return;
+            }
+
+            // Check that the security checklist has at least one checked item
+            const checkedItems = (body.match(/- \[x\]/gi) || []).length;
+            const totalCheckboxes = (body.match(/- \[ \]|- \[x\]/gi) || []).length;
+
+            if (totalCheckboxes === 0) {
+              core.setFailed(
+                'This PR touches a sensitive area (auth/billing/infra) but the PR template ' +
+                'checklist is missing. Please fill out the security and compliance checklists.'
+              );
+              return;
+            }
+
+            if (checkedItems === 0) {
+              core.setFailed(
+                'This PR touches a sensitive area (auth/billing/infra) but no checklist items ' +
+                'are checked. Please complete the security checklist before merging.'
+              );
+              return;
+            }
+
+            console.log(`✓ ${checkedItems}/${totalCheckboxes} checklist items checked for sensitive PR.`);
