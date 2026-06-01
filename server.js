@@ -303,9 +303,13 @@ function checkGuestLimit(ip) {
   return { allowed: true, used: row.count + 1, limit: GUEST_DAILY_LIMIT };
 }
 
-const client = process.env.OPENAI_API_KEY
+const groqClient = process.env.GROQ_API_KEY
+  ? new OpenAI({ apiKey: process.env.GROQ_API_KEY, baseURL: 'https://api.groq.com/openai/v1' })
+  : null;
+const openaiClient = process.env.OPENAI_API_KEY
   ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
   : null;
+const client = groqClient || openaiClient; // any available provider — used for route-level guard
 
 const ALLOWED_USE_CASES = new Set([
   'marketing',
@@ -2860,18 +2864,24 @@ function fallbackGenerate(data) {
 }
 
 function parseOutputText(response) {
+  // Chat Completions API (Groq + OpenAI)
+  if (response.choices?.[0]?.message?.content) return response.choices[0].message.content;
+  // Responses API (legacy path — kept for safety)
   if (response.output_text) return response.output_text;
-
-  const text = (response.output || [])
+  return (response.output || [])
     .flatMap(item => item.content || [])
-    .map(content => content.text || '')
+    .map(c => c.text || '')
     .join('\n')
     .trim();
-
-  return text;
 }
 
-async function generateWithOpenAI(data, personalisationHint = '') {
+async function generateWithOpenAI(
+  data,
+  personalisationHint = '',
+  providerClient = null,
+  modelName = null
+) {
+  const _client = providerClient || client;
   const toolGuidance =
     data.tool !== 'any-ai' && AI_TOOLS[data.tool]?.guidance
       ? `When generating prompts targeted at ${AI_TOOLS[data.tool].label}: ${AI_TOOLS[data.tool].guidance}`
@@ -2997,27 +3007,22 @@ async function generateWithOpenAI(data, personalisationHint = '') {
   let lastError;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const response = await client.responses.create(
+      const _model = modelName || process.env.OPENAI_MODEL || 'gpt-4o-mini';
+      const response = await _client.chat.completions.create(
         {
-          model: process.env.OPENAI_MODEL || 'gpt-4.1-mini',
-          max_output_tokens: 1600,
-          instructions,
-          input: [
+          model: _model,
+          max_tokens: 1600,
+          messages: [
+            { role: 'system', content: instructions },
             {
               role: 'user',
-              content: [
-                {
-                  type: 'input_text',
-                  text: `Create a structured prompt package from this request:\n${JSON.stringify(userPayload, null, 2)}`,
-                },
-              ],
+              content: `Create a structured prompt package from this request:\n${JSON.stringify(userPayload, null, 2)}`,
             },
           ],
-          text: {
-            format: {
-              type: 'json_schema',
+          response_format: {
+            type: 'json_schema',
+            json_schema: {
               name: 'promptpilot_generation',
-              strict: true,
               schema: responseSchema,
             },
           },
@@ -3047,11 +3052,17 @@ async function generateWithOpenAI(data, personalisationHint = '') {
 }
 
 app.get('/health', (req, res) => {
+  const providers = [];
+  if (groqClient)
+    providers.push({ name: 'groq', model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile' });
+  if (openaiClient)
+    providers.push({ name: 'openai', model: process.env.OPENAI_MODEL || 'gpt-4o-mini' });
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
-    aiBackend: client ? 'openai-connected' : 'local-fallback',
-    model: client ? process.env.OPENAI_MODEL || 'gpt-4.1-mini' : 'none',
+    aiBackend: providers.length > 0 ? providers[0].name + '-connected' : 'local-fallback',
+    activeProviders: providers,
+    model: providers.length > 0 ? providers[0].model : 'none',
   });
 });
 
@@ -3355,8 +3366,36 @@ app.post('/api/generate', generateLimiter, async (req, res) => {
     });
   }
 
-  try {
-    const generated = await generateWithOpenAI(data, personalisationHint);
+  // Try providers in order: Groq (free) → OpenAI (paid credits) → local fallback
+  const aiProviders = [
+    groqClient && {
+      c: groqClient,
+      model: process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+      name: 'groq',
+    },
+    openaiClient && {
+      c: openaiClient,
+      model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+      name: 'openai',
+    },
+  ].filter(Boolean);
+
+  let generated = null;
+  let provenance = 'ai';
+  let lastAiError = null;
+
+  for (const provider of aiProviders) {
+    try {
+      generated = await generateWithOpenAI(data, personalisationHint, provider.c, provider.model);
+      provenance = provider.name;
+      break;
+    } catch (err) {
+      console.error(`${provider.name} generation failed:`, err.message);
+      lastAiError = err;
+    }
+  }
+
+  if (generated) {
     const wordingIssues = promptPackageIssues(generated, data);
     if (wordingIssues.length) {
       const fallback = fallbackGenerate(data);
@@ -3367,7 +3406,7 @@ app.post('/api/generate', generateLimiter, async (req, res) => {
         originalInput: data.topic,
         warning:
           truncationWarning ||
-          'OpenAI output did not pass PromptPilot quality checks, so a local prompt was returned.',
+          'AI output did not pass quality checks, so a local prompt was returned.',
         ...(guestInfo || {}),
       });
     }
@@ -3376,24 +3415,26 @@ app.post('/api/generate', generateLimiter, async (req, res) => {
       ...generated,
       promptLogId: logId,
       originalInput: data.topic,
-      provenance: 'openai',
+      provenance,
       ...(personalised ? { personalised: true } : {}),
       ...(truncationWarning ? { warning: truncationWarning } : {}),
       ...(guestInfo || {}),
     });
-  } catch (error) {
-    console.error('OpenAI generation failed:', error);
-    const fallback = fallbackGenerate(data);
-    const logId = logPrompt(data.topic, fallback, data.tool, skillLevel, userId);
-    return res.status(502).json({
-      ...fallback,
-      promptLogId: logId,
-      originalInput: data.topic,
-      warning:
-        truncationWarning || 'OpenAI generation failed. A local prompt was returned instead.',
-      ...(guestInfo || {}),
-    });
   }
+
+  // All AI providers failed — return local fallback
+  console.error('All AI providers failed, using local fallback. Last error:', lastAiError?.message);
+  const fallback = fallbackGenerate(data);
+  const logId = logPrompt(data.topic, fallback, data.tool, skillLevel, userId);
+  return res.status(502).json({
+    ...fallback,
+    promptLogId: logId,
+    originalInput: data.topic,
+    warning:
+      truncationWarning ||
+      'AI is temporarily unavailable. A structured template was returned instead.',
+    ...(guestInfo || {}),
+  });
 });
 
 app.post('/api/diagnose', generateLimiter, (req, res) => {
