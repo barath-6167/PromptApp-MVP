@@ -162,11 +162,6 @@ try {
   /* column already exists */
 }
 try {
-  db.exec('ALTER TABLE prompt_logs ADD COLUMN user_id INTEGER');
-} catch {
-  /* column already exists */
-}
-try {
   db.exec('ALTER TABLE users ADD COLUMN auth_provider TEXT');
 } catch {
   /* column already exists */
@@ -201,9 +196,16 @@ db.exec(`
     tags TEXT,
     rating TEXT,
     skill_level TEXT,
+    user_id INTEGER,
     created_at TEXT NOT NULL
   )
 `);
+// Add user_id to existing prompt_logs tables that predate this column
+try {
+  db.exec('ALTER TABLE prompt_logs ADD COLUMN user_id INTEGER');
+} catch {
+  /* column already exists */
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS guest_counts (
@@ -3623,9 +3625,11 @@ app.use((err, req, res, next) => {
 });
 
 const PORT = process.env.PORT || 5173;
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`PromptPilot running on http://localhost:${PORT}`);
-});
+if (require.main === module) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`PromptPilot running on http://localhost:${PORT}`);
+  });
+}
 
 // ── Server-side prompt history (authenticated users) ─────────────
 app.get('/api/prompts', (req, res) => {
@@ -4026,3 +4030,5 @@ async function runDailyBackup() {
 
 runDailyBackup(); // run once at startup
 setInterval(runDailyBackup, 24 * 60 * 60 * 1000);
+
+module.exports = { app, db, rateLimitStore };
