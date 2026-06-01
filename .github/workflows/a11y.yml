@@ -47,14 +47,10 @@ jobs:
 
       - name: Scan PWA shell (mobile surface)
         # The PWA shell is served from / — unauthenticated landing page
-        run: axe http://localhost:3999 --exit || true
+        run: axe http://localhost:3999 --exit
 
       - name: Scan web shell (desktop surface)
-        run: axe http://localhost:3999/web --exit || true
+        run: axe http://localhost:3999/web --exit
 
       - name: Scan docs page
-        run: axe http://localhost:3999/docs.html --exit || true
-
-  # Note: axe runs with --exit which returns non-zero on violations.
-  # The `|| true` above prevents CI failure during initial setup — remove once
-  # baseline accessibility is confirmed and violations are resolved.
+        run: axe http://localhost:3999/docs.html --exit
